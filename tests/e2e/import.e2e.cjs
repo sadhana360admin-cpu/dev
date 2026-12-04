@@ -41,9 +41,14 @@ async function makeChart(file) {
   const errors = [];
   p.on('pageerror', e => errors.push(e.message));
 
+  async function emailTab() {
+    await p.waitForSelector('.login-card');
+    if (!(await p.isVisible('#lv-email'))) await p.click('.login-card .seg button:has-text("Email")');
+    await p.waitForSelector('#lv-email');
+  }
   async function signIn(email) {
     await p.goto(APP);
-    await p.waitForSelector('#lv-email');
+    await emailTab();
     await p.fill('#lv-email', email);
     await p.check('#lv-consent');
     await p.click('button:has-text("Email me a sign-in link")');
@@ -55,7 +60,7 @@ async function makeChart(file) {
   async function signOut() {
     await p.evaluate(() => { location.hash = 'profile'; });
     await p.click('button:has-text("Sign out")');
-    await p.waitForSelector('#lv-email');
+    await emailTab();
   }
 
   await signIn('admin@test.org');
@@ -78,7 +83,7 @@ async function makeChart(file) {
   await p.click('button:has-text("Send invitation")');
   await p.waitForSelector('text=Invited, not signed in yet', { timeout: 10000 });
 
-  await p.click('button:has-text("Import from Excel")');
+  await p.click('button:has-text("Import past Sadhana")');
   await p.waitForSelector('h1:has-text("Import past Sadhana")');
   check('president opens Import past Sadhana', true);
   await p.setInputFiles('#imp-file', file);

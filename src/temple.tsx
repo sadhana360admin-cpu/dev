@@ -4,6 +4,7 @@ import * as api from './api';
 import { useApp, PageHead, Card, Kpi, fmt0, fmt1, fmtPct, fmtHrs, Avatar, Seg, Denied, Empty, Modal } from './ui';
 import { LineChart, Legend, Meters } from './charts';
 import { buildRows, aggregate, TeamTable } from './leader';
+import { SetPinModal } from './onboard';
 
 const G_COLORS = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)', 'var(--s5)', 'var(--s6)'];
 
@@ -204,11 +205,12 @@ export function PeoplePage() {
   const [q, setQ] = useState('');
   const [move, setMove] = useState<User | null>(null);
   const [inv, setInv] = useState(false);
+  const [pinFor, setPinFor] = useState<User | null>(null);
   const people = [me, ...api.visibleDevotees(me.id)].filter(u => !q || (u.name + u.email + (u.initiatedName || '')).toLowerCase().includes(q.toLowerCase()));
   const invites = api.invitesFor(me.id);
   return (
     <div className="page">
-      <PageHead eyebrow={api.templeById(me.templeId)?.name} title="Devotee management" sub="Create and manage leaders and devotees, approve invitations, and activate or deactivate accounts." actions={<><button className="btn ghost" onClick={() => go('import')}>Import from Excel</button><button className="btn primary" onClick={() => setInv(true)}>Invite devotee</button></>} />
+      <PageHead eyebrow={api.templeById(me.templeId)?.name} title="Devotee management" sub="Create and manage leaders and devotees, approve invitations, and activate or deactivate accounts." actions={<><button className="btn ghost" onClick={() => go('onboard')}>Bulk upload from Excel</button><button className="btn ghost" onClick={() => go('import')}>Import past Sadhana</button><button className="btn primary" onClick={() => setInv(true)}>Invite devotee</button></>} />
       {invites.filter(i => i.status === 'pending').length > 0 && (
         <Card title="Invitations awaiting approval">
           {invites.filter(i => i.status === 'pending').map(i => (
@@ -238,7 +240,7 @@ export function PeoplePage() {
                 <td className="small">{u.email}<br />{u.mobile}</td>
                 <td className="small">{fmtDate(u.joined, true)}</td>
                 <td>{u.active ? <span className="pill p-sub">Active</span> : <span className="pill p-missing">Inactive</span>}</td>
-                <td className="row gap">{u.id !== me.id && <><button className="btn ghost xs" onClick={() => setMove(u)}>Change leader</button><button className="btn ghost xs" onClick={() => { api.setActive(me.id, u.id, !u.active); toast(`${u.name} ${u.active ? 'activated' : 'deactivated'}`); }}>{u.active ? 'Deactivate' : 'Activate'}</button></>}</td>
+                <td className="row gap">{u.id !== me.id && <><button className="btn ghost xs" onClick={() => setMove(u)}>Change leader</button>{api.isLive() && <button className="btn ghost xs" onClick={() => setPinFor(u)}>Set PIN</button>}<button className="btn ghost xs" onClick={() => { api.setActive(me.id, u.id, !u.active); toast(`${u.name} ${u.active ? 'activated' : 'deactivated'}`); }}>{u.active ? 'Deactivate' : 'Activate'}</button></>}</td>
               </tr>
             ))}</tbody>
           </table>
@@ -246,6 +248,7 @@ export function PeoplePage() {
       </Card>
       {move && <MoveModal u={move} onClose={() => setMove(null)} />}
       {inv && <InviteModal onClose={() => setInv(false)} />}
+      {pinFor && <SetPinModal u={pinFor} onClose={() => setPinFor(null)} />}
       {void rev}
     </div>
   );
@@ -334,7 +337,8 @@ export function ScoringPage() {
 
 // ---------- administration ----------
 export function AdminPage() {
-  const { me, toast, rev } = useApp();
+  const { me, toast, rev, go } = useApp();
+  const [pinFor, setPinFor] = useState<User | null>(null);
   const st = api.platformStats();
   const [nt, setNt] = useState({ name: '', city: 'Hyderabad', pres: '', email: '' });
   const [q, setQ] = useState('');
@@ -356,6 +360,9 @@ export function AdminPage() {
           <table className="tbl compact"><thead><tr><th>Temple</th><th>President</th><th className="num">Users</th><th className="num">30-day submissions</th><th>Status</th></tr></thead>
             <tbody>{st.byTemple.map(({ t, users: n, subs }) => <tr key={t.id}><td><b>{t.name}</b><div className="small faint">{t.city} · since {fmtDate(t.created, true)}</div></td><td className="small">{api.fullName(api.userById(t.presidentId))}</td><td className="num">{n}</td><td className="num">{subs}</td>
               <td><button className="btn ghost xs" onClick={() => { api.updateTemple(me.id, t.id, { active: !t.active }); toast(`${t.name} ${t.active ? 'activated' : 'deactivated'}`); }}>{t.active ? 'Active · deactivate' : 'Inactive · activate'}</button></td></tr>)}</tbody></table>
+          <h3 className="rec-h">Onboard a whole temple from Excel</h3>
+          <p className="small">Upload the temple's details, leaders and devotees with who reports to whom, in one sheet.</p>
+          <div className="row"><button className="btn" onClick={() => go('onboard')}>Open bulk onboarding</button></div>
           <h3 className="rec-h">Add a temple</h3>
           <div className="grid2 tight">
             <div className="field"><label htmlFor="nt-name">Temple name</label><input id="nt-name" value={nt.name} onChange={e => setNt({ ...nt, name: e.target.value })} /></div>
@@ -373,10 +380,11 @@ export function AdminPage() {
         </Card>
       </div>
       <Card title="Accounts" actions={<input type="search" id="adm-q" placeholder="Search accounts" value={q} onChange={e => setQ(e.target.value)} aria-label="Search accounts" />}>
-        <div className="tbl-wrap"><table className="tbl compact"><thead><tr><th>Name</th><th>Temple</th><th>Role</th><th>Email</th><th>Status</th></tr></thead>
-          <tbody>{users.slice(0, 80).map(u => <tr key={u.id}><td>{api.fullName(u)}</td><td className="small">{api.templeById(u.templeId)?.name}</td><td className="small">{ROLE_LABEL[u.role]}</td><td className="small">{u.email}</td>
-            <td><button className="btn ghost xs" onClick={() => { api.setActive(me.id, u.id, !u.active); toast(`${u.name} ${u.active ? 'activated' : 'deactivated'}`); }}>{u.active ? 'Active · deactivate' : 'Inactive · activate'}</button></td></tr>)}</tbody></table></div>
+        <div className="tbl-wrap"><table className="tbl compact"><thead><tr><th>Name</th><th>Temple</th><th>Role</th><th>Email / mobile</th><th>Status</th></tr></thead>
+          <tbody>{users.slice(0, 80).map(u => <tr key={u.id}><td>{api.fullName(u)}</td><td className="small">{api.templeById(u.templeId)?.name}</td><td className="small">{ROLE_LABEL[u.role]}</td><td className="small">{u.email}{u.email && u.mobile ? <br /> : null}{u.mobile}</td>
+            <td className="row gap"><button className="btn ghost xs" onClick={() => { api.setActive(me.id, u.id, !u.active); toast(`${u.name} ${u.active ? 'activated' : 'deactivated'}`); }}>{u.active ? 'Active · deactivate' : 'Inactive · activate'}</button>{api.isLive() && <button className="btn ghost xs" onClick={() => setPinFor(u)}>Set PIN</button>}</td></tr>)}</tbody></table></div>
       </Card>
+      {pinFor && <SetPinModal u={pinFor} onClose={() => setPinFor(null)} />}
       {void rev}
     </div>
   );
