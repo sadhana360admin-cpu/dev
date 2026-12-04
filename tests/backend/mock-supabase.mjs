@@ -15,7 +15,6 @@ const pool = new pg.Pool({ database: process.env.PGDATABASE_TEST || 'sadhanasetu
 pool.on('error', () => undefined); // connections are dropped when the test database is recreated
 const CODE = '123456';
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const jwtFor = (u) => {
   const now = Math.floor(Date.now() / 1000);
   const claims = { sub: u.id, email: u.email || '', phone: u.phone || '', role: 'authenticated', aud: 'authenticated', iat: now, exp: now + 3600, session_id: crypto.randomUUID() };
@@ -78,9 +77,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/auth/v1/token') {
       const g = url.searchParams.get('grant_type');
       if (g === 'password') {
-        const r = await pool.query('select * from auth.users where email = lower($1)', [body.email || '']);
+        // Passwords are bcrypt hashes in encrypted_password, as in Supabase.
+        const r = await pool.query(`select * from auth.users where email = lower($1)
+                                    and coalesce(encrypted_password, '') <> '' and encrypted_password = extensions.crypt($2, encrypted_password)`, [body.email || '', body.password || '']);
         const u = r.rows[0];
-        if (!u || !u.password || u.password !== hash(body.password || '')) return send(400, { code: 400, error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
+        if (!u) return send(400, { code: 400, error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
         return send(200, session(u));
       }
       if (g === 'refresh_token') {
@@ -90,7 +91,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/auth/v1/user') {
       const c = claimsOf(req); if (!c) return send(401, { msg: 'Not signed in' });
-      if (req.method === 'PUT' && body.password) await pool.query('update auth.users set password = $2 where id = $1', [c.sub, hash(body.password)]);
+      if (req.method === 'PUT' && body.password) await pool.query(`update auth.users set encrypted_password = extensions.crypt($2, extensions.gen_salt('bf')) where id = $1`, [c.sub, body.password]);
       const r = await pool.query('select * from auth.users where id = $1', [c.sub]);
       return send(200, userJson(r.rows[0]));
     }

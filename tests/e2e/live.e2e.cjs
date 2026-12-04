@@ -20,16 +20,22 @@ const check = (name, ok, extra = '') => { results.push({ name, ok }); console.lo
   const errors = [];
   p.on('pageerror', e => errors.push(e.message));
 
+  // The sign-in screen opens on "Mobile + PIN"; these tests use the email tab.
+  async function emailTab() {
+    await p.waitForSelector('.login-card');
+    if (!(await p.isVisible('#lv-email'))) await p.click('.login-card .seg button:has-text("Email")');
+    await p.waitForSelector('#lv-email');
+  }
   async function signIn(email) {
     await p.goto(APP);
-    await p.waitForSelector('#lv-email');
+    await emailTab();
     await p.fill('#lv-email', email);
     await p.check('#lv-consent');
     await p.click('button:has-text("Email me a sign-in link")');
     await p.waitForSelector('#lv-code');
     await p.fill('#lv-code', '123456');
     await p.click('button:has-text("Sign in with this code")');
-    await p.waitForSelector('.shell, .login-card h2:has-text("invitation"), .login-card h2:has-text("approval")', { timeout: 15000 });
+    await p.waitForSelector('.shell, .login-card h2:has-text("No account"), .login-card h2:has-text("approval")', { timeout: 15000 });
   }
   async function signOut() {
     await p.evaluate(() => { location.hash = 'profile'; });
@@ -39,13 +45,13 @@ const check = (name, ok, extra = '') => { results.push({ name, ok }); console.lo
 
   // 1. Sign-in screen
   await p.goto(APP);
-  await p.waitForSelector('#lv-email');
+  await emailTab();
   await p.screenshot({ path: path.join(SHOTS, 'live-1-signin.png') });
   check('live sign-in screen shows', true);
 
   // 2. Uninvited person
   await signIn('stranger@test.org');
-  check('uninvited email is told to ask for an invitation', await p.isVisible('text=No invitation found for this email'));
+  check('uninvited email is told to ask for an invitation', await p.isVisible('text=No account found'));
   await p.screenshot({ path: path.join(SHOTS, 'live-2-no-invite.png') });
   await p.click('button:has-text("Sign out")');
   await p.waitForSelector('#lv-email');

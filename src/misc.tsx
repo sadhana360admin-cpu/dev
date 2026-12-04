@@ -4,7 +4,7 @@ import * as api from './api';
 import { DEMO } from './seed';
 import { summarize } from './stats';
 import { useApp, PageHead, Card, Seg, fmt1, fmt0, fmtPct, Denied, Empty, Lotus, Avatar } from './ui';
-import { PasswordCard } from './live';
+import { PasswordCard, PinCard } from './live';
 
 // ---------- export helpers ----------
 // The export libraries are loaded on demand so they don't slow down the first page load.
@@ -220,6 +220,7 @@ export function ProfilePage({ onLogout }: { onLogout: () => void }) {
         <div className="field"><label htmlFor="pf-lang">Display language</label>
           <select id="pf-lang" value={me.prefs.lang} onChange={e => api.updatePrefs(me.id, { lang: e.target.value as 'en' })}><option value="en">English</option><option value="te" disabled>తెలుగు (Telugu) · coming soon</option><option value="hi" disabled>हिन्दी (Hindi) · coming soon</option></select></div>
       </Card>
+      {api.isLive() && <PinCard />}
       {api.isLive() && <PasswordCard />}
       <Card title="Privacy">
         <ul className="privacy-list">

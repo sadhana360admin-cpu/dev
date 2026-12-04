@@ -8,14 +8,15 @@ import { HomePage, DashboardPage, CalendarPage, HistoryPage, InsightsPage } from
 import { LeaderDashboard, DevoteePage, GuidancePage, CorrectionsPage } from './leader';
 import { PresidentDashboard, HierarchyPage, PeoplePage, TemplePage, ScoringPage, AdminPage, AuditPage } from './temple';
 import { ReportsPage, NotificationsPage, ProfilePage, LoginPage, DemoGuide } from './misc';
-import { useLiveSession, LiveLogin, AccountStatus, Loading } from './live';
+import { useLiveSession, LiveLogin, AccountStatus, Loading, ChoosePin } from './live';
+import { OnboardPage } from './onboard';
 import { setMode } from './backend/config';
 
 interface NavItem { v: View; l: string; ic: string }
 function navFor(me: User): { title: string; items: NavItem[] }[] {
   const out: { title: string; items: NavItem[] }[] = [];
   if (me.role === 'admin') {
-    out.push({ title: 'Platform', items: [{ v: 'admin', l: 'Administration', ic: '⚙' }, { v: 'audit', l: 'Audit log', ic: '☰' }, { v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }] });
+    out.push({ title: 'Platform', items: [{ v: 'admin', l: 'Administration', ic: '⚙' }, { v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }, { v: 'audit', l: 'Audit log', ic: '☰' }, { v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }] });
     return out;
   }
   out.push({ title: 'My Sadhana', items: [
@@ -27,11 +28,11 @@ function navFor(me: User): { title: string; items: NavItem[] }[] {
   if (me.role === 'president') lead.push({ v: 'president', l: 'Temple dashboard', ic: '◎' }, { v: 'hierarchy', l: 'Hierarchy', ic: '⑂' }, { v: 'people', l: 'Devotee management', ic: '☺' });
   if (api.children(me.id).length || me.role === 'president') lead.push({ v: 'corrections', l: 'Corrections', ic: '✓' });
   if (lead.length) out.push({ title: me.role === 'president' ? 'Temple' : 'Leadership', items: lead });
-  if (me.role === 'president') out.push({ title: 'Configuration', items: [{ v: 'temple', l: 'Temple settings', ic: '⚙' }, { v: 'scoring', l: 'Scoring rules', ic: '∑' }, { v: 'audit', l: 'Audit log', ic: '☰' }] });
+  if (me.role === 'president') out.push({ title: 'Configuration', items: [{ v: 'temple', l: 'Temple settings', ic: '⚙' }, { v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }, { v: 'scoring', l: 'Scoring rules', ic: '∑' }, { v: 'audit', l: 'Audit log', ic: '☰' }] });
   out.push({ title: 'Account', items: [{ v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }] });
   return out;
 }
-const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide'];
+const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard'];
 function allowed(me: User, v: View): boolean {
   if (v === 'guide' || v === 'profile' || v === 'notifications') return true;
   if (v === 'devotee') return me.role !== 'admin';
@@ -51,6 +52,7 @@ function LiveRoot() {
   const s = useLiveSession();
   if (s.phase === 'loading') return <Loading />;
   if (s.phase === 'signed-out') return <LiveLogin onSignedIn={s.enter} />;
+  if (s.phase === 'set-pin') return <ChoosePin onDone={s.enter} onSignOut={s.signOut} />;
   if (s.phase !== 'ready' || !s.uid) return <AccountStatus phase={s.phase === 'ready' ? 'error' : s.phase} email={s.email} error={s.error} onRetry={s.enter} onSignOut={s.signOut} />;
   return <Shell key={s.uid} liveUid={s.uid} onLiveSignOut={s.signOut} />;
 }
@@ -142,6 +144,7 @@ function Shell({ liveUid, onLiveSignOut }: { liveUid?: string; onLiveSignOut?: (
     case 'scoring': page = <ScoringPage />; break;
     case 'admin': page = <AdminPage />; break;
     case 'audit': page = <AuditPage />; break;
+    case 'onboard': page = <OnboardPage />; break;
     case 'guide': page = <DemoGuide switchTo={switchTo} />; break;
     default: page = <HomePage />;
   }

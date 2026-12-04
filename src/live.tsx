@@ -3,9 +3,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as api from './api';
 import { sb, call, friendly } from './backend/remote';
 import { setMode } from './backend/config';
-import { Card, Lotus } from './ui';
+import { Card, Lotus, Seg } from './ui';
+import { normMobile, pinProblem, fmtMobile } from './onboarding';
 
-export type Phase = 'loading' | 'signed-out' | 'pending' | 'none' | 'inactive' | 'ready' | 'error';
+export type Phase = 'loading' | 'signed-out' | 'pending' | 'none' | 'inactive' | 'set-pin' | 'ready' | 'error';
 
 /** Follows the Supabase session and turns it into an app user id once their account is ready. */
 export function useLiveSession() {
@@ -29,7 +30,10 @@ export function useLiveSession() {
       const u = api.userById(me);
       if (!u) { setPhase('none'); return; }
       if (!u.active) { setPhase('inactive'); return; }
-      setUid(me); setPhase('ready');
+      setUid(me);
+      // A PIN set by the temple president or an administrator is replaced by one of their own first.
+      const pin = await api.myPinStatus().catch(() => null);
+      setPhase(pin?.mustChange ? 'set-pin' : 'ready');
     } catch (e) { setError((e as Error).message); setPhase('error'); }
     finally { busy.current = false; }
   };
@@ -50,7 +54,71 @@ export function useLiveSession() {
   return { phase, uid, email, error, enter, signOut };
 }
 
+/** Sign in with mobile number + PIN (testing phase), or with an emailed link. */
 export function LiveLogin({ onSignedIn }: { onSignedIn: () => void }) {
+  const [how, setHow] = useState<'pin' | 'email'>(() => (localStorage.getItem('sadhanasetu-signin') === 'email' ? 'email' : 'pin'));
+  const pick = (h: 'pin' | 'email') => { setHow(h); try { localStorage.setItem('sadhanasetu-signin', h); } catch { /* ignore */ } };
+  return (
+    <div className="login">
+      <div className="login-brand">
+        <Lotus size={56} />
+        <h1>SadhanaSetu</h1>
+        <p>A daily spiritual practice tracker for congregations: record your Sadhana in a minute, see your progress, and receive caring guidance from your leaders.</p>
+      </div>
+      <div className="login-card card">
+        <h2>Sign in</h2>
+        <Seg label="Sign in with" value={how} onChange={pick} options={[{ v: 'pin', l: 'Mobile + PIN' }, { v: 'email', l: 'Email' }]} />
+        {how === 'pin' ? <PinLogin onSignedIn={onSignedIn} /> : <EmailLogin onSignedIn={onSignedIn} />}
+      </div>
+      <p className="small faint center">Want to look around first? <button className="linkish" onClick={() => setMode('demo')}>Explore the demo with fictional data</button></p>
+    </div>
+  );
+}
+
+const CONSENT = 'I agree to the privacy notice: my Sadhana records are shared only with my reporting leaders and temple president.';
+
+function PinLogin({ onSignedIn }: { onSignedIn: () => void }) {
+  const [mobile, setMobile] = useState(() => { try { return localStorage.getItem('sadhanasetu-mobile') || ''; } catch { return ''; } });
+  const [pin, setPin] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const submit = async (ev: React.FormEvent) => {
+    ev.preventDefault(); setErr('');
+    const m = normMobile(mobile);
+    if (!m) { setErr('Please enter your 10-digit mobile number.'); return; }
+    if (!/^\d{6}$/.test(pin)) { setErr('Please enter your 6-digit PIN.'); return; }
+    if (!consent) { setErr('Please accept the privacy notice to continue.'); return; }
+    setBusy(true);
+    try {
+      const { data, error } = await sb().rpc('pin_login', { p_mobile: m, p_pin: pin });
+      if (error) throw new Error(error.message);
+      const r = data as { ok: boolean; message?: string; email?: string; password?: string };
+      if (!r.ok) { setErr(r.message || 'Could not sign in.'); setBusy(false); return; }
+      const { error: e2 } = await sb().auth.signInWithPassword({ email: r.email!, password: r.password! });
+      if (e2) throw new Error(e2.message);
+      await call('finish_pin_login');
+      try { localStorage.setItem('sadhanasetu-mobile', m); } catch { /* ignore */ }
+      setPin('');
+      onSignedIn();
+    } catch (e) { setErr(friendly((e as Error).message)); }
+    setBusy(false);
+  };
+  return (
+    <form onSubmit={submit}>
+      <div className="field"><label htmlFor="lv-mobile">Mobile number</label>
+        <input id="lv-mobile" type="tel" inputMode="tel" autoComplete="tel-national" placeholder="98480 12345" value={mobile} onChange={e => setMobile(e.target.value)} /></div>
+      <div className="field"><label htmlFor="lv-pin">PIN</label>
+        <input id="lv-pin" type="password" inputMode="numeric" autoComplete="current-password" maxLength={6} className="otp" value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, ''))} /></div>
+      <label className="check small"><input type="checkbox" id="lv-consent" checked={consent} onChange={e => setConsent(e.target.checked)} /> {CONSENT}</label>
+      {err && <p className="err" role="alert">{err}</p>}
+      <button className="btn primary lg block" type="submit" disabled={busy}>{busy ? 'Please wait…' : 'Sign in'}</button>
+      <p className="small faint">Forgot your PIN? Ask your temple president to set a new one.</p>
+    </form>
+  );
+}
+
+function EmailLogin({ onSignedIn }: { onSignedIn: () => void }) {
   const [method, setMethod] = useState<'code' | 'password'>('code');
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
@@ -86,44 +154,95 @@ export function LiveLogin({ onSignedIn }: { onSignedIn: () => void }) {
   };
 
   return (
+    <form onSubmit={submit}>
+      <div className="field"><label htmlFor="lv-email">Email</label>
+        <input id="lv-email" type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" disabled={step === 'code'} placeholder="you@example.com" /></div>
+      {method === 'password' && <div className="field"><label htmlFor="lv-pw">Password</label><input id="lv-pw" type="password" value={pw} onChange={e => setPw(e.target.value)} autoComplete="current-password" /></div>}
+      {method === 'code' && step === 'code' && (
+        <div className="field"><label htmlFor="lv-code">Code from the email (if it has one)</label>
+          <input id="lv-code" inputMode="numeric" maxLength={10} value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} autoComplete="one-time-code" className="otp" autoFocus /></div>
+      )}
+      {step === 'email' && <label className="check small"><input type="checkbox" id="lv-consent" checked={consent} onChange={e => setConsent(e.target.checked)} /> {CONSENT}</label>}
+      {err && <p className="err" role="alert">{err}</p>}
+      {info && <p className="okmsg" role="status">{info}</p>}
+      <button className="btn primary lg block" type="submit" disabled={busy}>
+        {busy ? 'Please wait…' : method === 'password' ? 'Sign in' : step === 'email' ? 'Email me a sign-in link' : 'Sign in with this code'}
+      </button>
+      <div className="row between small mt">
+        {step === 'code'
+          ? <button type="button" className="linkish" onClick={() => { setStep('email'); setCode(''); setErr(''); setInfo(''); }}>‹ Use a different email</button>
+          : <button type="button" className="linkish" onClick={() => { setMethod(method === 'code' ? 'password' : 'code'); setErr(''); }}>{method === 'code' ? 'Sign in with a password instead' : 'Forgot your password? Use a code'}</button>}
+        <span className="faint">New here? Ask your leader for an invitation.</span>
+      </div>
+    </form>
+  );
+}
+
+/** First sign-in with a PIN someone else set: the person chooses their own. */
+export function ChoosePin({ onDone, onSignOut }: { onDone: () => void; onSignOut: () => void }) {
+  return (
     <div className="login">
-      <div className="login-brand">
-        <Lotus size={56} />
-        <h1>SadhanaSetu</h1>
-        <p>A daily spiritual practice tracker for congregations: record your Sadhana in a minute, see your progress, and receive caring guidance from your leaders.</p>
-      </div>
+      <div className="login-brand"><Lotus size={56} /><h1>SadhanaSetu</h1>
+        <p>Welcome! Your PIN was set by your temple. Please choose your own 6-digit PIN so that only you can open your Sadhana records.</p></div>
       <div className="login-card card">
-        <h2>Sign in</h2>
-        <form onSubmit={submit}>
-          <div className="field"><label htmlFor="lv-email">Email</label>
-            <input id="lv-email" type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" disabled={step === 'code'} placeholder="you@example.com" /></div>
-          {method === 'password' && <div className="field"><label htmlFor="lv-pw">Password</label><input id="lv-pw" type="password" value={pw} onChange={e => setPw(e.target.value)} autoComplete="current-password" /></div>}
-          {method === 'code' && step === 'code' && (
-            <div className="field"><label htmlFor="lv-code">Code from the email (if it has one)</label>
-              <input id="lv-code" inputMode="numeric" maxLength={10} value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} autoComplete="one-time-code" className="otp" autoFocus /></div>
-          )}
-          {step === 'email' && <label className="check small"><input type="checkbox" id="lv-consent" checked={consent} onChange={e => setConsent(e.target.checked)} /> I agree to the privacy notice: my Sadhana records are shared only with my reporting leaders and temple president.</label>}
-          {err && <p className="err" role="alert">{err}</p>}
-          {info && <p className="okmsg" role="status">{info}</p>}
-          <button className="btn primary lg block" type="submit" disabled={busy}>
-            {busy ? 'Please wait…' : method === 'password' ? 'Sign in' : step === 'email' ? 'Email me a sign-in link' : 'Sign in with this code'}
-          </button>
-          <div className="row between small mt">
-            {step === 'code'
-              ? <button type="button" className="linkish" onClick={() => { setStep('email'); setCode(''); setErr(''); setInfo(''); }}>‹ Use a different email</button>
-              : <button type="button" className="linkish" onClick={() => { setMethod(method === 'code' ? 'password' : 'code'); setErr(''); }}>{method === 'code' ? 'Sign in with a password instead' : 'Forgot your password? Use a code'}</button>}
-            <span className="faint">New here? Ask your leader for an invitation.</span>
-          </div>
-        </form>
+        <h2>Choose your PIN</h2>
+        <PinForm needMobile={false} onSaved={onDone} submitLabel="Save and continue" />
+        <button className="linkish small" onClick={onSignOut}>Sign out</button>
       </div>
-      <p className="small faint center">Want to look around first? <button className="linkish" onClick={() => setMode('demo')}>Explore the demo with fictional data</button></p>
     </div>
+  );
+}
+
+function PinForm({ needMobile, onSaved, submitLabel }: { needMobile: boolean; onSaved: () => void; submitLabel: string }) {
+  const [mobile, setMobile] = useState('');
+  const [pin, setPin] = useState('');
+  const [pin2, setPin2] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = async (ev: React.FormEvent) => {
+    ev.preventDefault(); setErr('');
+    if (needMobile && !normMobile(mobile)) { setErr('Please enter a valid 10-digit mobile number.'); return; }
+    const p = pinProblem(pin); if (p) { setErr(p); return; }
+    if (pin !== pin2) { setErr('The two PINs don’t match.'); return; }
+    setBusy(true);
+    const m = await api.setMyPin(pin, needMobile ? normMobile(mobile) : undefined);
+    setBusy(false);
+    if (m) { setErr(m); return; }
+    setPin(''); setPin2('');
+    onSaved();
+  };
+  return (
+    <form onSubmit={save}>
+      {needMobile && <div className="field"><label htmlFor="pin-mobile">Mobile number</label><input id="pin-mobile" type="tel" inputMode="tel" value={mobile} onChange={e => setMobile(e.target.value)} placeholder="98480 12345" /></div>}
+      <div className="grid2">
+        <div className="field"><label htmlFor="pin-new">New PIN (6 digits)</label><input id="pin-new" type="password" inputMode="numeric" autoComplete="new-password" maxLength={6} className="otp" value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, ''))} /></div>
+        <div className="field"><label htmlFor="pin-new2">Repeat new PIN</label><input id="pin-new2" type="password" inputMode="numeric" autoComplete="new-password" maxLength={6} className="otp" value={pin2} onChange={e => setPin2(e.target.value.replace(/\D/g, ''))} /></div>
+      </div>
+      {err && <p className="err" role="alert">{err}</p>}
+      <div className="row end"><button className="btn primary" type="submit" disabled={busy || !pin}>{busy ? 'Saving…' : submitLabel}</button></div>
+    </form>
+  );
+}
+
+/** Profile card: set or change the mobile + PIN used to sign in. */
+export function PinCard() {
+  const [st, setSt] = useState<api.PinStatus | null>(null);
+  const [ok, setOk] = useState('');
+  const load = () => api.myPinStatus().then(setSt).catch(() => undefined);
+  useEffect(() => { load(); }, []);
+  if (!st) return null;
+  const needMobile = !normMobile(st.mobile);
+  return (
+    <Card title="Mobile sign-in PIN" sub={st.hasPin ? `You sign in with ${fmtMobile(normMobile(st.mobile))} and your PIN. You can change the PIN here.` : 'Set a 6-digit PIN to sign in with your mobile number.'}>
+      <PinForm needMobile={needMobile} submitLabel={st.hasPin ? 'Change PIN' : 'Save PIN'} onSaved={() => { setOk('PIN saved. Use it the next time you sign in.'); load(); }} />
+      {ok && <p className="okmsg" role="status">{ok}</p>}
+    </Card>
   );
 }
 
 const STATUS: Record<'pending' | 'none' | 'inactive' | 'error', { title: string; body: string }> = {
   pending: { title: 'Your invitation is waiting for approval', body: 'Your leader has invited you. Your temple president needs to approve the invitation; then you can sign in here with the same email.' },
-  none: { title: 'No invitation found for this email', body: 'SadhanaSetu accounts are created by invitation. Please ask your congregation leader or temple president to invite you with this email address, then sign in again.' },
+  none: { title: 'No account found', body: 'SadhanaSetu accounts are created by your temple. Please ask your congregation leader or temple president to add you, then sign in again.' },
   inactive: { title: 'This account is inactive', body: 'Please contact your temple office if you think this is a mistake.' },
   error: { title: 'Something went wrong', body: '' },
 };
