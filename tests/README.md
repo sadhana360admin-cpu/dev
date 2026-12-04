@@ -13,7 +13,7 @@ npm run mock-supabase
 # database API and row-level security (13 checks)
 npm run test:backend
 
-# browser test of the whole app in live mode (16 checks)
+# browser test of the whole app in live mode (18 checks)
 tests/backend/reset-db.sh
 VITE_SUPABASE_URL=http://localhost:54321 VITE_SUPABASE_PUBLISHABLE_KEY=mock npm run dev   # another terminal
 npm run test:e2e        # needs Playwright with Chromium installed

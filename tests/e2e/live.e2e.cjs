@@ -25,10 +25,10 @@ const check = (name, ok, extra = '') => { results.push({ name, ok }); console.lo
     await p.waitForSelector('#lv-email');
     await p.fill('#lv-email', email);
     await p.check('#lv-consent');
-    await p.click('button:has-text("Email me a sign-in code")');
+    await p.click('button:has-text("Email me a sign-in link")');
     await p.waitForSelector('#lv-code');
     await p.fill('#lv-code', '123456');
-    await p.click('button:has-text("Verify and sign in")');
+    await p.click('button:has-text("Sign in with this code")');
     await p.waitForSelector('.shell, .login-card h2:has-text("invitation"), .login-card h2:has-text("approval")', { timeout: 15000 });
   }
   async function signOut() {
@@ -131,7 +131,23 @@ const check = (name, ok, extra = '') => { results.push({ name, ok }); console.lo
   await p.screenshot({ path: path.join(SHOTS, 'live-5-president.png'), fullPage: true });
   await signOut();
 
-  // 8. Demo mode is still available
+  // 8. The emailed sign-in link works (Supabase's default email has a link, not a code)
+  {
+    const mock = process.env.MOCK_SUPABASE_URL || 'http://localhost:54321';
+    const r = await fetch(mock + '/auth/v1/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'dev@test.org', token: '123456', type: 'email' }) });
+    const s = await r.json();
+    const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const q = await ctx2.newPage();
+    q.on('pageerror', e => errors.push(e.message));
+    await q.goto(`${APP}#access_token=${s.access_token}&refresh_token=${s.refresh_token}&expires_in=3600&expires_at=${s.expires_at}&token_type=bearer&type=magiclink`);
+    await q.waitForSelector('.shell', { timeout: 15000 });
+    check('opening the emailed link signs the person in', true);
+    check('the link is removed from the address bar', !(await q.evaluate(() => location.hash)).includes('access_token'));
+    await q.screenshot({ path: path.join(SHOTS, 'live-6-link-signin-mobile.png') });
+    await ctx2.close();
+  }
+
+  // 9. Demo mode is still available
   await p.click('button:has-text("Explore the demo")');
   await p.waitForSelector('.demo-acc');
   check('demo mode opens', true);
