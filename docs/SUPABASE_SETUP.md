@@ -30,6 +30,22 @@ Run this file only once. Running it a second time will show "already exists" err
 
 This only works once. Every other account is created by invitation from inside the app.
 
+## Putting the app online (Vercel)
+
+The repository includes `vercel.json`, so Vercel needs almost no settings.
+
+1. Sign in at vercel.com, click **Add New...** then **Project**.
+2. Next to **sadhana360admin-cpu/dev**, click **Import**. (If it isn't listed, click
+   **Adjust GitHub App Permissions** and allow the `dev` repository.)
+3. Set **Project Name** to `sadhanasetu`. **Framework Preset** should say **Vite**.
+4. Open **Environment Variables** and add (optional, the same values are built in):
+   - `VITE_SUPABASE_URL` = `https://tfzyalleffglrftwmahy.supabase.co`
+   - `VITE_SUPABASE_PUBLISHABLE_KEY` = `sb_publishable_fUHnNDkAOO-_DOvzSjra6w_adn08KKs`
+5. Click **Deploy**. After a minute or two the app's address appears (for example
+   `https://sadhanasetu.vercel.app`). Every merge to `main` redeploys automatically.
+
+Then do section 3 below with that address.
+
 ## 3. Tell Supabase where the app lives
 
 Supabase's sign-in email contains a link. When someone taps it, Supabase sends them back to
