@@ -1213,6 +1213,11 @@ end $$;
 revoke all on all tables in schema public from anon;
 revoke all on all sequences in schema public from anon;
 revoke execute on all functions in schema public from public, anon, authenticated;
+-- Signed-in users may reach the tables, and row-level security (above) decides which rows.
+-- Older Supabase projects granted this by default; newer ones don't, so it is granted here.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
 grant execute on function
   claim_invite(), app_snapshot(), save_draft(jsonb), submit_sadhana(date), request_correction(date, text, jsonb),
   review_correction(uuid, boolean, text), send_feedback(uuid, text, feedback_kind), mark_notifications_read(uuid),
