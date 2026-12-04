@@ -30,35 +30,29 @@ Run this file only once. Running it a second time will show "already exists" err
 
 This only works once. Every other account is created by invitation from inside the app.
 
-## 3. Send sign-in codes instead of links
+## 3. Tell Supabase where the app lives
 
-SadhanaSetu signs people in with a 6-digit code sent by email. Supabase's emails contain a link
-by default, so two email templates need the code added.
+Supabase's sign-in email contains a link. When someone taps it, Supabase sends them back to
+the app's web address, so it needs to know that address. You do this once the app is online
+(the deployment step gives it an address such as `https://sadhanasetu.vercel.app`, and later
+your own domain).
 
-1. Open **Authentication** in the left menu, then the email templates page (called
-   **Emails** or **Email Templates**, depending on your dashboard version).
-2. Open the **Confirm sign up** template. This one is sent the first time someone signs in.
-   Replace the **Subject** and **Body** with:
+1. Open **Authentication** in the left menu, then **URL Configuration**.
+2. Set **Site URL** to the app's address, for example `https://sadhanasetu.vercel.app`.
+3. Under **Redirect URLs**, click **Add URL** and add the same address followed by `/**`,
+   for example `https://sadhanasetu.vercel.app/**`. Add your own domain the same way when you have it.
+4. Click **Save**.
 
-   - Subject: `Your SadhanaSetu sign-in code`
-   - Body:
-
-     ```html
-     <h2>Hare Krishna!</h2>
-     <p>Your SadhanaSetu sign-in code is:</p>
-     <p style="font-size:28px;font-weight:bold;letter-spacing:4px">{{ .Token }}</p>
-     <p>Enter it on the sign-in page. It expires in one hour. If you did not try to sign in, you can ignore this email.</p>
-     ```
-
-3. Click **Save**.
-4. Do the same for the **Magic link** template (it may be called **Magic link or OTP**; it is sent
-   on every later sign-in), with the same subject and body, and **Save**.
+You don't need to change the email templates. New free projects can't edit them until a
+custom email service is connected (see "Good to know" below), and the app works with
+Supabase's default emails.
 
 ## 4. Try it
 
 1. Open the app and enter the email you used in step 2.
-2. Tick the privacy box and click **Email me a sign-in code**.
-3. Enter the code from the email. You arrive on the **Administration** page.
+2. Tick the privacy box and click **Email me a sign-in link**.
+3. Open the email from Supabase and tap the link. The app opens and you are signed in, on the
+   **Administration** page. (Open it on the device where you want to use the app.)
 4. Under **Add a temple**, create your temple and enter the temple president's name and email.
    The president can then sign in with that email and invite leaders and devotees.
 
@@ -68,9 +62,10 @@ each account has one role.
 ## Good to know
 
 - **Email limit.** Supabase's built-in email service sends only about **2 emails per hour**
-  for the whole project. That is fine for testing with a few people. Before inviting the
-  congregation, we will connect a proper email service (custom SMTP) as part of the
-  deployment step.
+  for the whole project, and its emails can't be customised. That is fine for testing with a
+  few people. Before inviting the congregation, we will connect a proper email service
+  (custom SMTP, for example Resend with your own domain). Then the emails can carry the
+  SadhanaSetu name and a 6-digit code as well as the link; the app already accepts codes.
 - **Passwords are optional.** After signing in with a code, anyone can set a password under
   **My profile**, and then sign in with email and password.
 - **Sign-in by mobile number** (SMS codes) comes later with MSG91.

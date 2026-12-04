@@ -49,10 +49,14 @@ export async function refresh() {
   const snap = await call<DB & { me: string }>('app_snapshot');
   const { me: _me, ...data } = snap;
   db = { ...emptyDB(), ...data, entries: data.entries || {} };
+  loadedMe = snap.me;
   persist();
   return snap.me;
 }
-export function clearLive() { db = emptyDB(); persist(); }
+/** The signed-in person's id once data has loaded (live mode). */
+let loadedMe: string | null = null;
+export const currentUserHint = () => loadedMe;
+export function clearLive() { loadedMe = null; db = emptyDB(); persist(); }
 /** Send a write to the database, in order with earlier ones. Resolves once it is saved. */
 function remote(fn: string, args: Record<string, unknown>, reload = true): Promise<void> {
   if (!isLive()) return Promise.resolve();

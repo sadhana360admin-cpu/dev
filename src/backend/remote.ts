@@ -5,7 +5,10 @@ import { SUPABASE_KEY, SUPABASE_URL } from './config';
 
 let client: SupabaseClient | null = null;
 export function sb(): SupabaseClient {
-  if (!client) client = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'sadhanasetu-auth' } });
+  if (!client) client = createClient(SUPABASE_URL, SUPABASE_KEY, {
+    // 'implicit' so an emailed sign-in link works even when opened on another device or browser.
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'implicit', storageKey: 'sadhanasetu-auth' },
+  });
   return client;
 }
 

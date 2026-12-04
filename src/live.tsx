@@ -1,5 +1,5 @@
 // Sign-in and account screens for the live (Supabase) mode.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as api from './api';
 import { sb, call, friendly } from './backend/remote';
 import { setMode } from './backend/config';
@@ -14,7 +14,10 @@ export function useLiveSession() {
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
 
+  const busy = useRef(false);
   const enter = async () => {
+    if (busy.current) return;
+    busy.current = true;
     setPhase('loading'); setError('');
     try {
       const { data } = await sb().auth.getUser();
@@ -28,6 +31,7 @@ export function useLiveSession() {
       if (!u.active) { setPhase('inactive'); return; }
       setUid(me); setPhase('ready');
     } catch (e) { setError((e as Error).message); setPhase('error'); }
+    finally { busy.current = false; }
   };
   const signOut = async () => {
     await api.flush().catch(() => undefined);
@@ -36,7 +40,11 @@ export function useLiveSession() {
   };
   useEffect(() => {
     enter();
-    const { data } = sb().auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') { api.clearLive(); setUid(null); setPhase('signed-out'); } });
+    const { data } = sb().auth.onAuthStateChange(ev => {
+      if (ev === 'SIGNED_OUT') { api.clearLive(); setUid(null); setPhase('signed-out'); }
+      // Signed in from an emailed link in another tab: pick it up here too.
+      if (ev === 'SIGNED_IN') setTimeout(() => { if (!api.userById(api.currentUserHint())) enter(); }, 0);
+    });
     return () => data.subscription.unsubscribe();
   }, []);
   return { phase, uid, email, error, enter, signOut };
@@ -65,9 +73,9 @@ export function LiveLogin({ onSignedIn }: { onSignedIn: () => void }) {
         if (error) throw new Error(/invalid/i.test(error.message) ? 'That email and password don’t match. You can sign in with a one-time code instead.' : error.message);
         onSignedIn();
       } else if (step === 'email') {
-        const { error } = await sb().auth.signInWithOtp({ email: em, options: { shouldCreateUser: true } });
+        const { error } = await sb().auth.signInWithOtp({ email: em, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } });
         if (error) throw new Error(/rate|seconds/i.test(error.message) ? 'Too many codes were requested. Please wait a minute and try again.' : error.message);
-        setStep('code'); setInfo(`We emailed a sign-in code to ${em}. It can take a minute to arrive.`);
+        setStep('code'); setInfo(`We emailed ${em} a sign-in link. Open it to sign in (it can take a minute to arrive). If the email shows a code instead, type it here.`);
       } else {
         const { error } = await sb().auth.verifyOtp({ email: em, token: code.trim(), type: 'email' });
         if (error) throw new Error(/expired|invalid/i.test(error.message) ? 'That code is not correct or has expired. Check the email, or ask for a new code.' : error.message);
@@ -91,14 +99,14 @@ export function LiveLogin({ onSignedIn }: { onSignedIn: () => void }) {
             <input id="lv-email" type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" disabled={step === 'code'} placeholder="you@example.com" /></div>
           {method === 'password' && <div className="field"><label htmlFor="lv-pw">Password</label><input id="lv-pw" type="password" value={pw} onChange={e => setPw(e.target.value)} autoComplete="current-password" /></div>}
           {method === 'code' && step === 'code' && (
-            <div className="field"><label htmlFor="lv-code">Sign-in code from the email</label>
+            <div className="field"><label htmlFor="lv-code">Code from the email (if it has one)</label>
               <input id="lv-code" inputMode="numeric" maxLength={10} value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} autoComplete="one-time-code" className="otp" autoFocus /></div>
           )}
           {step === 'email' && <label className="check small"><input type="checkbox" id="lv-consent" checked={consent} onChange={e => setConsent(e.target.checked)} /> I agree to the privacy notice: my Sadhana records are shared only with my reporting leaders and temple president.</label>}
           {err && <p className="err" role="alert">{err}</p>}
           {info && <p className="okmsg" role="status">{info}</p>}
           <button className="btn primary lg block" type="submit" disabled={busy}>
-            {busy ? 'Please wait…' : method === 'password' ? 'Sign in' : step === 'email' ? 'Email me a sign-in code' : 'Verify and sign in'}
+            {busy ? 'Please wait…' : method === 'password' ? 'Sign in' : step === 'email' ? 'Email me a sign-in link' : 'Sign in with this code'}
           </button>
           <div className="row between small mt">
             {step === 'code'
@@ -158,7 +166,7 @@ export function PasswordCard() {
     setPw(''); setPw2(''); setMsg({ ok: true, t: 'Password saved. You can now sign in with your email and this password.' });
   };
   return (
-    <Card title="Sign-in password" sub="Optional. You can always sign in with a code sent to your email.">
+    <Card title="Sign-in password" sub="Optional. You can always sign in with a link sent to your email.">
       <div className="grid2">
         <div className="field"><label htmlFor="pw-new">New password</label><input id="pw-new" type="password" autoComplete="new-password" value={pw} onChange={e => setPw(e.target.value)} /></div>
         <div className="field"><label htmlFor="pw-new2">Repeat new password</label><input id="pw-new2" type="password" autoComplete="new-password" value={pw2} onChange={e => setPw2(e.target.value)} /></div>
