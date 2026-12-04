@@ -42,6 +42,11 @@ bedtimes from 5 to 11.
    don't want.
 7. Tick **I have checked these days** and click **Import**.
 
+**A file with several sheets** (one per devotee) opens in **All sheets at once**: a table lists
+every sheet with its matched devotee, month and number of days. Fix anything marked in red (or
+untick a sheet), tick **I have checked these sheets** and click **Import**. Choose **One sheet at
+a time** instead to check a sheet day by day; after each import, **Next sheet** opens the next one.
+
 Days for someone who has not signed in yet are kept and appear in their record the first time
 they sign in. Imported days are saved as submitted, so they can only be changed afterwards
 through a correction request. Days that are already recorded are never overwritten, so

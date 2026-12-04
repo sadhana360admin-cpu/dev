@@ -18,7 +18,7 @@ tests/backend/reset-db.sh
 VITE_SUPABASE_URL=http://localhost:54321 VITE_SUPABASE_PUBLISHABLE_KEY=mock npm run dev   # another terminal
 npm run test:e2e        # needs Playwright with Chromium installed
 
-# importing past Sadhana from Excel (8 checks), on a freshly reset database
+# importing past Sadhana from Excel (11 checks), on a freshly reset database
 tests/backend/reset-db.sh && npm run test:e2e:import
 ```
 

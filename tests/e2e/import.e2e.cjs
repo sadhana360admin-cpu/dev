@@ -31,6 +31,18 @@ async function makeChart(file) {
   await wb.xlsx.writeFile(file);
 }
 
+// Two sheets, one per person, for November: "all sheets at once".
+async function makeTwoSheets(file) {
+  const wb = new ExcelJS.Workbook();
+  for (const [sheet, who, days] of [['Demo', 'Demo Devotee DD', 3], ['President', 'Temple President', 2]]) {
+    const ws = wb.addWorksheet(sheet);
+    ws.addRow([`November 2026  •  Devotee: ${who}`]);
+    ws.addRow(['Day', 'Wake-up time', 'Mangala Arati (24 M)', 'SB class (8 M)', 'Before 10 AM (×3 M)', '10 AM–6 PM (×2 M)', '6–9 PM (×1 M)', 'Book reading / hearing name', 'Duration (minutes)', 'To bed']);
+    for (let d = 1; d <= days; d++) ws.addRow([d, '4:00', 24, 8, 48, null, null, 'SB', 120, '10:00']);
+  }
+  await wb.xlsx.writeFile(file);
+}
+
 (async () => {
   await db.query(`select bootstrap_admin('Platform Admin', 'admin@test.org')`);
   const file = process.env.IMPORT_FILE || path.join(os.tmpdir(), 'sadhanasetu-import-test.xlsx');
@@ -112,9 +124,31 @@ async function makeChart(file) {
   await p.click('button[aria-label*="Previous"], button:has-text("‹")').catch(() => undefined);
   await p.waitForTimeout(500);
   await p.screenshot({ path: path.join(SHOTS, 'import-3-calendar.png') });
+  await signOut();
+
+  if (!process.env.IMPORT_FILE) {
+    const two = path.join(os.tmpdir(), 'sadhanasetu-import-two-sheets.xlsx');
+    await makeTwoSheets(two);
+    await signIn('pres@test.org');
+    await p.evaluate(() => { location.hash = 'import'; });
+    await p.waitForSelector('h1:has-text("Import past Sadhana")');
+    await p.setInputFiles('#imp-file', two);
+    await p.waitForSelector('text=2. Check every sheet', { timeout: 10000 });
+    check('a file with several sheets opens in "all sheets at once"', await p.isVisible('#imp-all'));
+    const picks = await p.$$eval('select[aria-label^="Devotee for"]', ss => ss.map(s => s.options[s.selectedIndex].text));
+    check('each sheet is matched to its devotee', /Demo Devotee Devi Dasi/.test(picks[0]) && /Temple President/.test(picks[1]), picks.join(' / '));
+    await p.screenshot({ path: path.join(SHOTS, 'import-5-all-sheets.png'), fullPage: true });
+    await p.check('text=I have checked these sheets');
+    await p.click('#imp-all');
+    await p.waitForSelector('text=All done.', { timeout: 15000 });
+    await p.screenshot({ path: path.join(SHOTS, 'import-6-all-done.png'), fullPage: true });
+    const n = await db.query(`select u.email, count(*)::int n from daily_sadhana d join users u on u.id = d.devotee_id where d.sadhana_date between '2026-11-01' and '2026-11-30' and d.status = 'submitted' group by u.email order by u.email`);
+    const by = Object.fromEntries(n.rows.map(r => [r.email, r.n]));
+    check('every sheet is imported in one go', by['sheet@test.org'] === 3 && by['pres@test.org'] === 2, JSON.stringify(by));
+  }
   check('no page errors', errors.length === 0, errors.join(' | '));
 
-  await browser.close();
+  await browser.close().catch(() => undefined);
   await db.end();
   const failed = results.filter(x => !x.ok).length;
   console.log(`\n${results.length - failed}/${results.length} checks passed`);
