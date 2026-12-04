@@ -224,3 +224,41 @@ test('choosing anyone as reporting leader makes them a leader, and leaders can i
   assert.equal((await nl.snap()).invites.find(i => i.email === 'n3@test.org').status, 'pending');
   assert.ok((await pres.snap()).notifs.some(n => /New Leader invited Third/.test(n.body || n.text || '')), 'the president is asked to review it');
 });
+
+test('the president imports past days for a devotee; existing days are kept', async () => {
+  const old = addDays(today, -40), old2 = addDays(today, -39);
+  const day = (date, extra = {}) => ({ date, wake: '04:00', mangala: true, sb: true, bed: '22:00', lastRound: '07:00', r: [16, 0, 3, 0],
+    acts: [{ type: 'Reading', name: 'SB, SP Lilamrita', min: 120 }], ...extra });
+  const before = (await d1.snap()).users.find(u => u.id === ids.d1).startDate;
+  assert.match(JSON.stringify(await lead.call('import_sadhana', { p_target: ids.d1, p_entries: [day(old)] })), /Only the temple president/);
+  await assert.rejects(pres.call('import_sadhana', { p_target: ids.d1, p_entries: [day(addDays(today, 1))] }), /Future dates/);
+  await assert.rejects(pres.call('import_sadhana', { p_target: ids.d1, p_entries: [day(old), day(old)] }), /twice/);
+  const res = await pres.call('import_sadhana', { p_target: ids.d1, p_entries: [day(old), day(old2, { mangala: false, r: [8, 4, 4, 0] }), day(today)] });
+  assert.deepEqual(res, { imported: 2, skipped: [today], waiting: 0 });
+  const s = await d1.snap();
+  const e = s.entries[`${ids.d1}|${old}`];
+  assert.equal(e.status, 'submitted');
+  assert.equal(e.score.total, 100);
+  assert.equal(e.score.bonus, 3, 'extra rounds count as additional score');
+  assert.equal(s.entries[`${ids.d1}|${old2}`].score.total, 8 + (8 * 3 + 4 * 2 + 4) + 20, 'no Mangala Arati: SB 8 + chanting 36 + reading 20');
+  assert.equal(s.entries[`${ids.d1}|${today}`].version, 2, 'the day already recorded is untouched');
+  assert.ok(s.users.find(u => u.id === ids.d1).startDate <= old && before > old, 'tracking now starts at the first imported day');
+  assert.ok(s.notifs.some(n => n.kind === 'imported'), 'the devotee is told');
+  assert.deepEqual(await pres.call('import_sadhana', { p_target: ids.d1, p_entries: [day(old)] }), { imported: 0, skipped: [old], waiting: 0 }, 'importing again changes nothing');
+});
+
+test('days imported for an invitation arrive when the person first signs in', async () => {
+  assert.equal(await pres.call('create_invite', { p_invite: { name: 'Sheet Devotee', email: 'sheet@test.org', isInitiated: false, leaderId: ids.pres } }), null);
+  const inv = (await pres.snap()).invites.find(i => i.email === 'sheet@test.org');
+  const date = addDays(today, -60);
+  const res = await pres.call('import_sadhana', { p_target: inv.id, p_entries: [{ date, wake: '03:30', mangala: true, sb: true, r: [16, 0, 0, 0], acts: [] }] });
+  assert.deepEqual(res, { imported: 0, skipped: [], waiting: 1 });
+  const x = await signIn('sheet@test.org');
+  assert.equal(await x.claim(), 'ok');
+  const s = await x.snap();
+  const e = s.entries[`${s.me}|${date}`];
+  assert.equal(e.status, 'submitted');
+  assert.equal(e.score.total, 80);
+  assert.equal(s.users.find(u => u.id === s.me).startDate, date);
+  assert.equal((await db.query('select count(*)::int n from pending_imports')).rows[0].n, 0, 'nothing left waiting');
+});

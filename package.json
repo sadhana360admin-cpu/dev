@@ -12,13 +12,15 @@
     "icons": "node scripts/make-icons.mjs",
     "mock-supabase": "node tests/backend/mock-supabase.mjs",
     "test:backend": "node --test tests/backend/flow.test.mjs",
-    "test:e2e": "node tests/e2e/live.e2e.cjs"
+    "test:e2e": "node tests/e2e/live.e2e.cjs",
+    "test:e2e:import": "node tests/e2e/import.e2e.cjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
     "exceljs": "^4.4.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
+    "jszip": "^3.10.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

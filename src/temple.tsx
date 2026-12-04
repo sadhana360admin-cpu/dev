@@ -208,7 +208,7 @@ export function PeoplePage() {
   const invites = api.invitesFor(me.id);
   return (
     <div className="page">
-      <PageHead eyebrow={api.templeById(me.templeId)?.name} title="Devotee management" sub="Create and manage leaders and devotees, approve invitations, and activate or deactivate accounts." actions={<button className="btn primary" onClick={() => setInv(true)}>Invite devotee</button>} />
+      <PageHead eyebrow={api.templeById(me.templeId)?.name} title="Devotee management" sub="Create and manage leaders and devotees, approve invitations, and activate or deactivate accounts." actions={<><button className="btn ghost" onClick={() => go('import')}>Import from Excel</button><button className="btn primary" onClick={() => setInv(true)}>Invite devotee</button></>} />
       {invites.filter(i => i.status === 'pending').length > 0 && (
         <Card title="Invitations awaiting approval">
           {invites.filter(i => i.status === 'pending').map(i => (

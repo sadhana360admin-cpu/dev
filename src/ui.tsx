@@ -4,7 +4,7 @@ import * as api from './api';
 
 export type View =
   | 'home' | 'entry' | 'review' | 'dashboard' | 'calendar' | 'history' | 'insights' | 'profile' | 'notifications' | 'guidance'
-  | 'leader' | 'congregation' | 'devotee' | 'president' | 'hierarchy' | 'people' | 'temple' | 'scoring' | 'reports' | 'admin' | 'audit' | 'corrections' | 'guide';
+  | 'leader' | 'congregation' | 'devotee' | 'president' | 'hierarchy' | 'people' | 'temple' | 'scoring' | 'reports' | 'admin' | 'audit' | 'corrections' | 'guide' | 'import';
 
 export interface Ctx {
   me: User; today: string; view: View; params: Record<string, string>;
