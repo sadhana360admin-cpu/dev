@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Entry, User, addDays, monthStart, monthEnd, prevMonth, fmtDay, fmtDate, fmtStamp, avg, sum, fmtTime } from './core';
 import * as api from './api';
 import { summarize, Summary } from './stats';
+import { InviteModal } from './temple';
 import { useApp, PageHead, Card, Kpi, fmt0, fmt1, fmtPct, Avatar, Seg, Denied, Empty, Modal } from './ui';
 import { Spark } from './charts';
 import { PersonalDashboard, CalendarPage, HistoryPage, InsightsPage } from './personal';
@@ -120,6 +121,7 @@ export function LeaderDashboard() {
   const { me, today, go, params, rev } = useApp();
   const rootId = params.root || me.id;
   const root = api.userById(rootId)!;
+  const [inviting, setInviting] = useState(false);
   const acc = rootId === me.id ? { ok: true, why: '' } : api.canView(me.id, rootId);
   const members = acc.ok ? api.descendants(rootId) : [];
   const rows = useMemo(() => buildRows(me.id, members, today), [rev, rootId, me.id]);
@@ -134,6 +136,7 @@ export function LeaderDashboard() {
   return (
     <div className="page">
       <PageHead eyebrow={rootId === me.id ? 'Leader dashboard' : 'Sub-group'} title={rootId === me.id ? 'My congregation' : `${api.displayName(root)}'s group`}
+        actions={rootId === me.id && me.role !== 'president' ? <button className="btn primary" onClick={() => setInviting(true)}>Invite a devotee</button> : undefined}
         sub={<>{group ? group.name + ' · ' : ''}{a.n} devotees in this reporting line. You see only people who report to {rootId === me.id ? 'you' : 'this leader'}, directly or indirectly.</>} />
       {crumbs.length > 0 && (
         <nav className="crumbs" aria-label="Drill-down">
@@ -176,7 +179,23 @@ export function LeaderDashboard() {
       <Card title="Team" sub="Select a devotee to see their progress and records">
         <TeamTable rows={rows} onOpen={u => go('devotee', { uid: u.id })} />
       </Card>
+      {rootId === me.id && me.role !== 'president' && <MyInvites />}
+      {inviting && <InviteModal onClose={() => setInviting(false)} />}
     </div>
+  );
+}
+
+/** Invitations this leader sent that haven't become accounts yet. */
+function MyInvites() {
+  const { me } = useApp();
+  const open = api.invitesFor(me.id).filter(i => i.by === me.id && !i.claimed && (i.status === 'pending' || (api.isLive() && i.status === 'approved')));
+  if (!open.length) return null;
+  return (
+    <Card title="My invitations" sub="The temple president approves each invitation. After that, the person signs in with their email to join.">
+      {open.map(i => (
+        <div key={i.id} className="corr"><div className="who"><div><b>{i.name}</b><div className="small faint">{i.email} · {i.status === 'pending' ? 'waiting for the president' : 'approved, not signed in yet'}</div></div></div></div>
+      ))}
+    </Card>
   );
 }
 
