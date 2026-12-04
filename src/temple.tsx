@@ -192,7 +192,7 @@ export function InviteModal({ onClose }: { onClose: () => void }) {
         <div className="field"><label htmlFor="inv-guru">Guru Maharaj (Deeksha Guru)</label><input id="inv-guru" value={f.deekshaGuru} onChange={e => setF({ ...f, deekshaGuru: e.target.value })} /></div>
       </div>}
       <div className="row gap end"><button className="btn ghost" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={!f.name || !(f.email || f.mobile) || !initOk} onClick={() => { try { api.invite(me.id, f); toast('Invitation sent'); onClose(); } catch (e) { toast((e as Error).message, 'err'); } }}>Send invitation</button></div>
+        <button className="btn primary" disabled={!f.name || !(api.isLive() ? f.email : f.email || f.mobile) || !initOk} onClick={() => { try { api.invite(me.id, f).catch(() => undefined); toast(api.isLive() ? (me.role === 'president' ? 'Invitation sent. They can now sign in with their email.' : 'Invitation sent for approval') : 'Invitation sent'); onClose(); } catch (e) { toast((e as Error).message, 'err'); } }}>Send invitation</button></div>
     </Modal>
   );
 }
@@ -212,6 +212,13 @@ export function PeoplePage() {
           {invites.filter(i => i.status === 'pending').map(i => (
             <div key={i.id} className="corr"><div className="who"><div><b>{i.name}</b><div className="small faint">{i.email} · {i.mobile} · invited by {api.userById(i.by)?.name} to report to {api.displayName(api.userById(i.leaderId))}</div></div></div>
               <div className="row gap"><button className="btn ghost sm" onClick={() => { api.reviewInvite(me.id, i.id, false); toast('Invitation declined'); }}>Decline</button><button className="btn primary sm" onClick={() => { api.reviewInvite(me.id, i.id, true); toast(`${i.name} added`); }}>Approve</button></div></div>
+          ))}
+        </Card>
+      )}
+      {api.isLive() && invites.some(i => i.status === 'approved' && !i.claimed) && (
+        <Card title="Invited, not signed in yet" sub="Their account is created the first time they sign in with this email.">
+          {invites.filter(i => i.status === 'approved' && !i.claimed).map(i => (
+            <div key={i.id} className="corr"><div className="who"><div><b>{i.name}</b><div className="small faint">{i.email}{i.leaderId ? ` · will report to ${api.displayName(api.userById(i.leaderId))}` : ''}</div></div></div></div>
           ))}
         </Card>
       )}
@@ -354,7 +361,7 @@ export function AdminPage() {
             <div className="field"><label htmlFor="nt-pres">Temple president</label><input id="nt-pres" value={nt.pres} onChange={e => setNt({ ...nt, pres: e.target.value })} /></div>
             <div className="field"><label htmlFor="nt-email">President's email</label><input id="nt-email" type="email" value={nt.email} onChange={e => setNt({ ...nt, email: e.target.value })} /></div>
           </div>
-          <div className="row end"><button className="btn primary" disabled={!nt.name || !nt.pres} onClick={() => { api.createTemple(me.id, nt.name, nt.city, nt.pres, nt.email); setNt({ name: '', city: 'Hyderabad', pres: '', email: '' }); toast('Temple created with default scoring rules'); }}>Create temple</button></div>
+          <div className="row end"><button className="btn primary" disabled={!nt.name || !nt.pres || (api.isLive() && !nt.email)} onClick={() => { api.createTemple(me.id, nt.name, nt.city, nt.pres, nt.email).catch(() => undefined); setNt({ name: '', city: 'Hyderabad', pres: '', email: '' }); toast(api.isLive() ? 'Temple created with default scoring rules. The president can now sign in with their email.' : 'Temple created with default scoring rules'); }}>Create temple</button></div>
         </Card>
         <Card title="Support access" sub="For troubleshooting a specific account. Needs a reason, is approved by the temple president, expires after 1 hour, and is audited.">
           <div className="field"><label htmlFor="ga-u">Account</label><select id="ga-u" value={grant.uid} onChange={e => setGrant({ ...grant, uid: e.target.value })}><option value="">Choose an account</option>{api.db_().users.filter(u => u.role !== 'admin').map(u => <option key={u.id} value={u.id}>{u.name} · {api.templeById(u.templeId)?.name}</option>)}</select></div>

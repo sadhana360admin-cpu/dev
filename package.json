@@ -9,9 +9,13 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs",
+    "mock-supabase": "node tests/backend/mock-supabase.mjs",
+    "test:backend": "node --test tests/backend/flow.test.mjs",
+    "test:e2e": "node tests/e2e/live.e2e.cjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "exceljs": "^4.4.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
@@ -22,6 +26,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "pg": "^8.23.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vite-plugin-pwa": "^2.0.0"

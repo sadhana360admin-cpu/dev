@@ -8,6 +8,8 @@ import { HomePage, DashboardPage, CalendarPage, HistoryPage, InsightsPage } from
 import { LeaderDashboard, DevoteePage, GuidancePage, CorrectionsPage } from './leader';
 import { PresidentDashboard, HierarchyPage, PeoplePage, TemplePage, ScoringPage, AdminPage, AuditPage } from './temple';
 import { ReportsPage, NotificationsPage, ProfilePage, LoginPage, DemoGuide } from './misc';
+import { useLiveSession, LiveLogin, AccountStatus, Loading } from './live';
+import { setMode } from './backend/config';
 
 interface NavItem { v: View; l: string; ic: string }
 function navFor(me: User): { title: string; items: NavItem[] }[] {
@@ -42,8 +44,20 @@ const SKEY = 'sadhanasetu-session';
 const readSession = () => { try { return localStorage.getItem(SKEY); } catch { return null; } };
 const writeSession = (v: string | null) => { try { v ? localStorage.setItem(SKEY, v) : localStorage.removeItem(SKEY); } catch { /* ignore */ } };
 
-export function App() {
-  const [uid, setUid] = useState<string | null>(() => { const s = readSession(); return s && api.userById(s) ? s : null; });
+export function App() { return api.isLive() ? <LiveRoot /> : <Shell />; }
+
+/** Live mode: sign in with Supabase, then show the app for that person. */
+function LiveRoot() {
+  const s = useLiveSession();
+  if (s.phase === 'loading') return <Loading />;
+  if (s.phase === 'signed-out') return <LiveLogin onSignedIn={s.enter} />;
+  if (s.phase !== 'ready' || !s.uid) return <AccountStatus phase={s.phase === 'ready' ? 'error' : s.phase} email={s.email} error={s.error} onRetry={s.enter} onSignOut={s.signOut} />;
+  return <Shell key={s.uid} liveUid={s.uid} onLiveSignOut={s.signOut} />;
+}
+
+function Shell({ liveUid, onLiveSignOut }: { liveUid?: string; onLiveSignOut?: () => void }) {
+  const live = !!liveUid;
+  const [uid, setUid] = useState<string | null>(() => { if (liveUid) return liveUid; const s = readSession(); return s && api.userById(s) ? s : null; });
   const [rev, setRev] = useState(api.revision());
   const initial = (location.hash.slice(1) as View) || 'home';
   const [view, setView] = useState<View>(VIEWS.includes(initial) ? initial : 'home');
@@ -70,14 +84,15 @@ export function App() {
     setToasts(t => [...t, { id, m, tone }]);
     setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), tone === 'err' ? 6000 : 3500);
   }, []);
+  useEffect(() => api.onRemoteError(m => toast(m, 'err')), [toast]);
   const login = (id: string) => { setUid(id); writeSession(id); const u = api.userById(id)!; go(home(u)); };
-  const logout = () => { setUid(null); writeSession(null); go('home'); };
+  const logout = () => { if (live) { onLiveSignOut?.(); return; } setUid(null); writeSession(null); go('home'); };
   const switchTo = (id: string, v: string, p?: Record<string, string>) => { setUid(id); writeSession(id); go(v as View, p || {}); toast(`Now viewing as ${api.userById(id)?.name}`); };
 
   const ctx: Ctx | null = me ? { me, today, view, params, go, toast, openRecord: (u, d) => setRecord({ uid: u, date: d }), rev } : null;
   const unread = me ? api.notifications(me.id).filter(n => !n.read).length : 0;
 
-  const banner = (
+  const banner = live ? null : (
     <div className="demo-banner" role="note">
       <span className="db-tag">Demo</span>
       <span className="db-txt">Demo mode with fictional data. Changes stay in this browser.</span>
@@ -96,6 +111,7 @@ export function App() {
         </label>
       )}
       {me && <button className="db-btn" onClick={() => go('guide')}>Demo guide</button>}
+      <button className="db-btn" onClick={() => setMode('live')}>Exit demo</button>
       <button className={'db-btn' + (resetArm ? ' arm' : '')} onClick={() => { if (!resetArm) { setResetArm(true); setTimeout(() => setResetArm(false), 4000); return; } api.resetDemo(); setResetArm(false); toast('Demo data reset'); }}>{resetArm ? 'Tap again to reset' : 'Reset data'}</button>
     </div>
   );
