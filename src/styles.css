@@ -550,3 +550,6 @@ details summary { cursor: pointer; font-weight: 600; color: var(--saffron-ink); 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
 .tb-brand b { white-space: nowrap; }
 @media (max-width: 430px) { .tb-date { display: none; } .tb-brand { margin-right: auto; } }
+
+/* Bulk onboarding */
+.tbl tr.row-bad td { background: var(--red-soft); }

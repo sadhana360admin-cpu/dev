@@ -20,3 +20,13 @@ npm run test:e2e        # needs Playwright with Chromium installed
 ```
 
 Set `PGUSER`, `PGHOST` etc. if your local PostgreSQL needs them.
+
+## Bulk onboarding and PIN sign-in
+
+`npm run test:backend` also runs `tests/backend/onboarding.test.mjs` (11 checks: Excel rows,
+hierarchy, PIN sign-in, lockout, permissions). The browser test needs the mock and dev server as above:
+
+```bash
+tests/backend/reset-db.sh
+npm run test:e2e:onboard     # 19 checks
+```

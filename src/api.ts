@@ -12,6 +12,7 @@ import {
 import { seed } from './seed';
 import { getMode } from './backend/config';
 import { call, Refused } from './backend/remote';
+import { checkRows, normMobile, pinProblem, Existing, NewTemple, OnboardRow, RowIssue } from './onboarding';
 
 export const mode = getMode();
 export const isLive = () => mode === 'live';
@@ -454,3 +455,87 @@ export function platformStats() {
 export const db_ = () => db;
 export const lateFlag = (e: Entry) => !!e.submittedAt && stampDate(e.submittedAt) > e.date;
 export type { Role };
+
+// ---------- bulk onboarding and sign-in PINs ----------
+export interface OnboardResult { ok: boolean; errors: RowIssue[]; skipped: RowIssue[]; created: number; templeId: string | null; refused?: string }
+/** People the viewer can see, for spotting rows that are already registered. */
+function existingPeople(): Existing[] { return db.users.map(u => ({ mobile: u.mobile, name: fullName(u), templeId: u.templeId, email: u.email || '' })); }
+/** Temples the viewer may add people to. */
+export function onboardTemples(viewerId: string): Temple[] {
+  const v = userById(viewerId);
+  if (v?.role === 'admin') return db.temples;
+  if (v?.role === 'president') return db.temples.filter(t => t.id === v.templeId);
+  return [];
+}
+/**
+ * Check (dryRun) or import people from the onboarding sheet. templeId null creates newTemple
+ * (administrators only). Nothing is saved unless every row is fine.
+ */
+export async function importPeople(viewerId: string, templeId: string | null, newTemple: NewTemple | null, rows: OnboardRow[], dryRun: boolean): Promise<OnboardResult> {
+  const v = userById(viewerId);
+  if (!(v?.role === 'admin' || (v?.role === 'president' && templeId === v.templeId))) throw new AccessDenied('Only the temple president or a platform administrator can do this.');
+  const t = templeId ? templeById(templeId) : null;
+  const local = checkRows(rows, { templeId, hasPresident: !!t?.presidentId, existing: existingPeople() });
+  if (!templeId && !newTemple?.name.trim()) local.errors.unshift({ row: 0, message: 'The Temple sheet needs a temple name.' });
+  if (!templeId && db.temples.some(x => x.name.toLowerCase() === newTemple?.name.trim().toLowerCase())) local.errors.unshift({ row: 0, message: `A temple called "${newTemple!.name.trim()}" already exists. Choose it from the list to add people to it.` });
+  const payload = rows.map(r => ({ row: r.row, name: r.name, mobile: r.mobile, role: r.role, reportsTo: r.reportsTo, email: r.email, isInitiated: r.isInitiated, initiatedName: r.initiatedName, deekshaGuru: r.deekshaGuru, pin: r.pin }));
+  if (isLive()) {
+    // The database repeats every check (and knows about people the viewer can't see); circles are found here.
+    const circles = local.errors.filter(e => /circle/.test(e.message));
+    if (!dryRun && circles.length) return { ok: false, errors: circles, skipped: local.skipped, created: 0, templeId };
+    await flush();
+    const res = await call<OnboardResult>('import_people', { p_temple: templeId, p_new_temple: newTemple, p_rows: payload, p_dry_run: dryRun });
+    if (res.refused) throw new AccessDenied(res.refused);
+    res.errors = [...res.errors, ...circles];
+    res.ok = res.errors.length === 0;
+    if (!dryRun && res.ok) await refresh().catch(() => undefined);
+    return res;
+  }
+  const todo = rows.filter(r => !local.skipped.some(s => s.row === r.row));
+  if (local.errors.length || dryRun) return { ok: !local.errors.length, ...local, created: todo.length, templeId };
+  // Demo: create the temple and people in this browser.
+  const today = todayISO();
+  let tid = templeId;
+  if (!tid) {
+    tid = uidGen('t');
+    const base = db.rules.find(r => r.id === 'r_t2_v1') || db.rules[0];
+    db.temples.push({ id: tid, name: newTemple!.name.trim(), city: newTemple!.city || '', tz: 'Asia/Kolkata', presidentId: '', backfillDays: newTemple!.backfillDays ?? 1, green: 75, amber: 50, reminder: newTemple!.reminder || '20:30', active: true, created: today });
+    db.rules.push({ ...base, id: uidGen('r'), templeId: tid, effectiveFrom: today, createdBy: viewerId, createdAt: nowStamp() });
+  }
+  const temple = templeById(tid)!;
+  const byMobile = new Map<string, User>(db.users.filter(u => u.templeId === tid && normMobile(u.mobile)).map(u => [normMobile(u.mobile), u]));
+  const made: User[] = [];
+  for (const r of [...todo].sort((a, b) => Number(b.role === 'president') - Number(a.role === 'president'))) {
+    const u: User = { id: uidGen('u'), devoteeId: 'SS-' + (2000 + db.users.length), name: r.name, isInitiated: r.isInitiated, initiatedName: r.isInitiated ? r.initiatedName : undefined, deekshaGuru: r.isInitiated ? r.deekshaGuru : undefined,
+      email: r.email, mobile: r.mobile, templeId: tid, leaderId: null, role: r.role as Role, groupId: null, joined: today, startDate: today, targets: { rounds: 16, readMin: 120 }, active: true, archetype: 'new', hue: Math.floor(Math.random() * 360), prefs: { reminder: '20:30', weekly: true, monthly: true, lang: 'en' } };
+    db.users.push(u); made.push(u); byMobile.set(r.mobile, u);
+    if (r.role === 'president') temple.presidentId = u.id;
+  }
+  for (const r of todo) {
+    const u = byMobile.get(r.mobile)!;
+    if (r.role === 'president') continue;
+    const L = r.reportsTo ? byMobile.get(r.reportsTo) : userById(temple.presidentId);
+    u.leaderId = L?.id ?? null; u.groupId = L?.groupId ?? null;
+    if (L && L.role === 'devotee') L.role = 'leader';
+  }
+  audit(viewerId, 'people.import', tid, `Added ${made.length} people from Excel; ${local.skipped.length} already registered`);
+  persist();
+  return { ok: true, errors: [], skipped: local.skipped, created: made.length, templeId: tid };
+}
+
+export interface PinStatus { mobile: string; hasPin: boolean; mustChange: boolean }
+export const myPinStatus = () => call<PinStatus>('my_pin_status');
+/** Set your own sign-in PIN (live mode). Returns a message when it was not accepted. */
+export async function setMyPin(pin: string, mobile?: string): Promise<string | null> {
+  const p = pinProblem(pin); if (p) return p;
+  try { await call('set_my_pin', { p_pin: pin, p_mobile: mobile ?? null }); return null; } catch (e) { return (e as Error).message; }
+}
+/** A president or administrator sets someone's sign-in PIN; they choose their own at next sign-in. */
+export async function setMemberPin(viewerId: string, uid: string, pin: string): Promise<string | null> {
+  const u = userById(uid); if (!u) return 'Unknown member';
+  assertTempleAdmin(viewerId, u.templeId);
+  const p = pinProblem(pin); if (p) return p;
+  if (!normMobile(u.mobile)) return `${u.name} has no valid mobile number on file, so they cannot sign in with a PIN.`;
+  if (!isLive()) { audit(viewerId, 'pin.reset', uid, `Set a new sign-in PIN for ${u.name}`); persist(); return null; }
+  try { await call('set_member_pin', { p_user: uid, p_pin: pin }); return null; } catch (e) { return (e as Error).message; }
+}
