@@ -148,7 +148,8 @@ export function ImportPage() {
             ? <p>{result.waiting} days are saved for <b>{result.who}</b>. They will appear in their record the first time they sign in.</p>
             : <p><b>{result.imported}</b> days imported for <b>{result.who}</b>{result.skipped.length > 0 && <> ({result.skipped.length} skipped because those dates were already recorded: {result.skipped.map(d => fmtDate(d)).join(', ')})</>}.</p>}
           <div className="row gap">
-            <button className="btn ghost" onClick={() => { setSheets(null); setFile(''); setResult(null); setTarget(''); }}>Import another sheet</button>
+            {sheets && si + 1 < sheets.length && <button id="imp-next" className="btn primary" onClick={() => choose(sheets, si + 1)}>Next sheet: {sheets[si + 1].devoteeName || sheets[si + 1].sheet}</button>}
+            <button className="btn ghost" onClick={() => { setSheets(null); setFile(''); setResult(null); setTarget(''); }}>Choose another file</button>
             {targetKind === 'user' && result.imported > 0 && <button className="btn primary" onClick={() => go(targetId === me.id ? 'calendar' : 'devotee', { uid: targetId })}>See their record</button>}
           </div>
         </Card>
