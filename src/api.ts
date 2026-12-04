@@ -388,6 +388,54 @@ export function invitesFor(viewerId: string) {
   return db.invites.filter(i => (v.role === 'president' && i.templeId === v.templeId) || v.role === 'admin' || i.by === viewerId);
 }
 
+// ---------- importing past Sadhana ----------
+export interface ImportDayInput { date: string; wake: string; mangala: boolean; sb: boolean; bed: string; lastRound: string; r: [number, number, number, number]; acts: Entry['acts'] }
+export interface ImportResult { imported: number; skipped: string[]; waiting: number }
+/** Who past days can be imported for: devotees of the president's temple, and (live) people invited who have not signed in yet. */
+export function importTargets(viewerId: string) {
+  const v = userById(viewerId);
+  if (v?.role !== 'president') return { people: [] as User[], invites: [] as typeof db.invites };
+  const people = [v, ...visibleDevotees(viewerId)].filter(u => u.templeId === v.templeId);
+  const invites = isLive() ? db.invites.filter(i => i.templeId === v.templeId && !i.claimed && i.status !== 'declined' && (i as { role?: string }).role !== 'temple_president') : [];
+  return { people, invites };
+}
+/**
+ * Add past days (for example from a paper chart) as submitted records, scored with the temple's rules.
+ * Days that already have a record are left as they are. For an invited person who has not signed in
+ * yet, the days are kept and added the first time they sign in.
+ */
+export async function importSadhana(viewerId: string, target: { kind: 'user' | 'invite'; id: string }, days: ImportDayInput[]): Promise<ImportResult> {
+  const v = userById(viewerId);
+  const templeId = target.kind === 'user' ? userById(target.id)?.templeId : db.invites.find(i => i.id === target.id)?.templeId;
+  if (v?.role !== 'president' || !templeId || templeId !== v.templeId) throw new AccessDenied('Only the temple president can import past Sadhana for this devotee.');
+  if (!days.length) throw new Error('There are no days to import.');
+  if (days.some(d => d.date > todayISO())) throw new Error('Future dates cannot be imported.');
+  if (isLive()) {
+    await flush();
+    const res = await call<ImportResult>('import_sadhana', { p_target: target.id, p_entries: days });
+    await refresh().catch(() => undefined);
+    return res;
+  }
+  const u = userById(target.id)!;
+  const res: ImportResult = { imported: 0, skipped: [], waiting: 0 };
+  for (const d of [...days].sort((a, b) => (a.date < b.date ? -1 : 1))) {
+    const k = ekey(u.id, d.date);
+    if (db.entries[k]) { res.skipped.push(d.date); continue; }
+    const e: Entry = { uid: u.id, ...d, status: 'submitted', refl: { exp: '', chal: '', refl: '', guide: '', plan: '' }, savedAt: nowStamp(), submittedAt: d.date + 'T15:30:00.000Z', submittedBy: viewerId, version: 1 };
+    e.score = computeScore(e, ruleFor(db.rules, u.templeId, d.date));
+    db.entries[k] = e;
+    res.imported++;
+  }
+  if (res.imported) {
+    const first = days.reduce((m, d) => (d.date < m ? d.date : m), days[0].date);
+    if (first < u.startDate) u.startDate = first;
+    notify(u.id, 'imported', `${v.name} added ${res.imported} day(s) of your past Sadhana.`, 'calendar');
+  }
+  audit(viewerId, 'sadhana.import', u.id, `Imported ${res.imported} past day(s); ${res.skipped.length} already recorded`);
+  persist();
+  return res;
+}
+
 export function rulesFor(templeId: string): RuleVersion[] { return db.rules.filter(r => r.templeId === templeId).sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? 1 : -1)); }
 export function addRuleVersion(viewerId: string, r: Omit<RuleVersion, 'id' | 'createdBy' | 'createdAt'>) {
   assertTempleAdmin(viewerId, r.templeId);
