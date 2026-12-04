@@ -1,0 +1,378 @@
+// Mock backend. Every read and write goes through these functions, which enforce the same
+// rules the production Postgres row-level-security policies enforce (see schema.sql).
+import {
+  DB, User, Entry, DevoteeDetails, Correction, ekey, todayISO, addDays, computeScore, ruleFor, nowStamp, uidGen, RuleVersion, Temple, stampDate, Role,
+} from './core';
+import { seed } from './seed';
+
+const KEY = 'sadhanasetu-demo-v1';
+let db: DB;
+const listeners = new Set<() => void>();
+let rev = 0;
+
+function load(): DB {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) { const d = JSON.parse(raw) as DB; if (d && d.version === 4) return d; }
+  } catch { /* storage unavailable: run in memory */ }
+  return seed();
+}
+db = load();
+let saveTimer: number | undefined;
+function persist() {
+  rev++;
+  listeners.forEach(l => l());
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch { /* ignore */ } }, 300);
+}
+export function subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
+export function revision() { return rev; }
+export function resetDemo() { db = seed(); try { localStorage.removeItem(KEY); } catch { /* ignore */ } persist(); }
+export function raw(): DB { return db; } // used only by the demo guide to show isolation results
+
+export class AccessDenied extends Error { constructor(msg: string) { super(msg); this.name = 'AccessDenied'; } }
+
+function audit(actor: string, action: string, target: string, detail: string, outcome: 'ok' | 'denied' = 'ok') {
+  db.audit.unshift({ id: uidGen('au'), at: nowStamp(), actor, action, target, outcome, detail });
+  if (db.audit.length > 400) db.audit.length = 400;
+}
+
+// ---------- directory & hierarchy ----------
+export const userById = (id: string | null | undefined) => db.users.find(u => u.id === id);
+export const templeById = (id: string | null | undefined) => db.temples.find(t => t.id === id);
+export const groupById = (id: string | null | undefined) => db.groups.find(g => g.id === id);
+export const displayName = (u?: User) => (u ? (u.initiatedName ? `${u.initiatedName}` : u.name) : '—');
+export const fullName = (u?: User) => (u ? (u.initiatedName ? `${u.initiatedName} (${u.name})` : u.name) : '—');
+
+export function children(uid: string): User[] { return db.users.filter(u => u.leaderId === uid); }
+export function descendants(uid: string): User[] {
+  const out: User[] = [];
+  const stack = [...children(uid)];
+  const seen = new Set<string>();
+  while (stack.length) {
+    const u = stack.pop()!;
+    if (seen.has(u.id)) continue;
+    seen.add(u.id); out.push(u);
+    stack.push(...children(u.id));
+  }
+  return out;
+}
+export function chain(uid: string): User[] {
+  const out: User[] = [];
+  let u = userById(userById(uid)?.leaderId);
+  const seen = new Set<string>();
+  while (u && !seen.has(u.id)) { seen.add(u.id); out.push(u); u = userById(u.leaderId); }
+  return out;
+}
+export const isLeaderish = (u: User) => u.role === 'leader' || u.role === 'senior' || u.role === 'president' || children(u.id).length > 0;
+
+function activeGrant(adminId: string, uid: string) {
+  return db.grants.find(g => g.adminId === adminId && g.uid === uid && Date.parse(g.until) > Date.now());
+}
+
+/** Core authorization rule: can `viewer` read `target`'s Sadhana data? */
+export function canView(viewerId: string, targetId: string): { ok: boolean; why: string } {
+  const v = userById(viewerId), t = userById(targetId);
+  if (!v || !t) return { ok: false, why: 'Unknown user' };
+  if (!v.active) return { ok: false, why: 'Your account is inactive' };
+  if (v.id === t.id) return { ok: true, why: 'Own record' };
+  if (v.role === 'admin') return activeGrant(v.id, t.id) ? { ok: true, why: 'Authorized support access' } : { ok: false, why: 'Administrators need an approved support-access grant to see individual Sadhana data' };
+  if (v.templeId !== t.templeId) return { ok: false, why: 'Different temple: data is isolated per temple' };
+  if (v.role === 'president' && db.temples.find(x => x.id === v.templeId)?.presidentId === v.id) return { ok: true, why: 'Temple president' };
+  if (descendants(v.id).some(d => d.id === t.id)) return { ok: true, why: 'In your reporting hierarchy' };
+  return { ok: false, why: 'Not in your reporting hierarchy' };
+}
+/** Reflections and guidance requests: the devotee, and their direct reporting leader only. */
+export function canSeeReflection(viewerId: string, targetId: string) {
+  if (viewerId === targetId) return true;
+  const t = userById(targetId);
+  return !!t && t.leaderId === viewerId;
+}
+function assertView(viewerId: string, targetId: string, what: string) {
+  const c = canView(viewerId, targetId);
+  if (!c.ok) { audit(viewerId, 'access.read', targetId, `${what}: ${c.why}`, 'denied'); persist(); throw new AccessDenied(c.why); }
+}
+
+/** Devotees visible to a viewer (excluding self). */
+export function visibleDevotees(viewerId: string): User[] {
+  const v = userById(viewerId);
+  if (!v) return [];
+  if (v.role === 'admin') return [];
+  if (v.role === 'president') return db.users.filter(u => u.templeId === v.templeId && u.id !== v.id && u.role !== 'admin');
+  return descendants(v.id);
+}
+
+// ---------- entries ----------
+function redact(viewerId: string, e: Entry): Entry {
+  if (canSeeReflection(viewerId, e.uid)) return e;
+  return { ...e, refl: { exp: '', chal: '', refl: '', guide: e.refl.guide ? '(private)' : '', plan: '' } };
+}
+export function getEntries(viewerId: string, uid: string, from?: string, to?: string): Entry[] {
+  assertView(viewerId, uid, 'Read Sadhana records');
+  const out: Entry[] = [];
+  for (const k in db.entries) {
+    const e = db.entries[k];
+    if (e.uid !== uid) continue;
+    if (from && e.date < from) continue;
+    if (to && e.date > to) continue;
+    out.push(redact(viewerId, e));
+  }
+  return out.sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+export function getEntry(viewerId: string, uid: string, date: string): Entry | undefined {
+  assertView(viewerId, uid, 'Read Sadhana record');
+  const e = db.entries[ekey(uid, date)];
+  return e ? redact(viewerId, e) : undefined;
+}
+/** Bulk read for dashboards; silently limited to what the viewer may see. */
+export function entriesFor(viewerId: string, uids: string[], from: string, to: string): Map<string, Entry[]> {
+  const m = new Map<string, Entry[]>();
+  const allowed = uids.filter(u => canView(viewerId, u).ok);
+  allowed.forEach(u => m.set(u, []));
+  for (const k in db.entries) {
+    const e = db.entries[k];
+    if (e.date < from || e.date > to) continue;
+    const arr = m.get(e.uid);
+    if (arr) arr.push(redact(viewerId, e));
+  }
+  m.forEach(a => a.sort((x, y) => (x.date < y.date ? -1 : 1)));
+  return m;
+}
+
+export function datePolicy(uid: string, date: string): { ok: boolean; why: string } {
+  const u = userById(uid);
+  const t = templeById(u?.templeId);
+  const today = todayISO(t?.tz);
+  if (date > today) return { ok: false, why: 'Future dates cannot be recorded.' };
+  const back = t?.backfillDays ?? 1;
+  if (date < addDays(today, -back)) return { ok: false, why: `Your temple allows entries for today and the previous ${back} day${back === 1 ? '' : 's'}. For older dates, ask your leader about a correction.` };
+  return { ok: true, why: '' };
+}
+
+export function saveDraft(viewerId: string, e: Entry): Entry {
+  if (viewerId !== e.uid) { audit(viewerId, 'sadhana.write', e.uid, 'Attempted to write another devotee\'s record', 'denied'); persist(); throw new AccessDenied('Only the devotee can enter their own Sadhana.'); }
+  const existing = db.entries[ekey(e.uid, e.date)];
+  if (existing && existing.status === 'submitted') { audit(viewerId, 'sadhana.write', ekey(e.uid, e.date), 'Write to locked record rejected', 'denied'); persist(); throw new AccessDenied('This record is submitted and locked.'); }
+  const p = datePolicy(e.uid, e.date);
+  if (!p.ok) throw new AccessDenied(p.why);
+  const saved: Entry = { ...e, status: 'draft', savedAt: nowStamp(), score: undefined };
+  db.entries[ekey(e.uid, e.date)] = saved;
+  persist();
+  return saved;
+}
+
+export function previewScore(uid: string, e: Pick<Entry, 'mangala' | 'sb' | 'r' | 'acts' | 'date'>) {
+  const u = userById(uid);
+  return computeScore(e, ruleFor(db.rules, u?.templeId ?? null, e.date));
+}
+export function ruleForUser(uid: string, date: string) { return ruleFor(db.rules, userById(uid)?.templeId ?? null, date); }
+
+export function submit(viewerId: string, e: Entry): Entry {
+  if (viewerId !== e.uid) throw new AccessDenied('Only the devotee can submit their own Sadhana.');
+  const k = ekey(e.uid, e.date);
+  if (db.entries[k]?.status === 'submitted') { audit(viewerId, 'sadhana.submit', k, 'Duplicate submission rejected (unique devotee + date)', 'denied'); persist(); throw new AccessDenied('A final submission already exists for this date.'); }
+  const p = datePolicy(e.uid, e.date);
+  if (!p.ok) throw new AccessDenied(p.why);
+  // the score is computed here on the "server", never trusted from the form
+  const score = previewScore(e.uid, e);
+  const at = nowStamp();
+  const final: Entry = { ...e, status: 'submitted', submittedAt: at, submittedBy: viewerId, savedAt: at, score, version: 1 };
+  db.entries[k] = final;
+  audit(viewerId, 'sadhana.submit', k, `Submitted with standard score ${score.total} (+${score.bonus} additional)`);
+  notify(e.uid, 'submitted', `Sadhana for ${e.date} submitted. Score ${score.total}/100.`, 'calendar');
+  const u = userById(e.uid);
+  if (e.refl.guide && u?.leaderId) notify(u.leaderId, 'guidance-request', `${u.name} asked for guidance (${e.date}).`, 'guidance');
+  persist();
+  return final;
+}
+
+// ---------- corrections ----------
+export function requestCorrection(viewerId: string, uid: string, date: string, reason: string, proposed: Correction['proposed']) {
+  if (viewerId !== uid) throw new AccessDenied('Only the devotee can request a correction to their record.');
+  const e = db.entries[ekey(uid, date)];
+  if (!e || e.status !== 'submitted') throw new Error('Only submitted records need a correction request.');
+  if (db.corrections.some(c => c.uid === uid && c.date === date && c.status === 'pending')) throw new Error('A correction request for this date is already pending.');
+  const c: Correction = { id: uidGen('c'), uid, date, at: nowStamp(), reason, proposed, status: 'pending' };
+  db.corrections.unshift(c);
+  const u = userById(uid);
+  if (u?.leaderId) notify(u.leaderId, 'correction', `${u.name} requested a correction for ${date}.`, 'corrections');
+  audit(viewerId, 'correction.request', ekey(uid, date), reason);
+  persist();
+  return c;
+}
+export function correctionsFor(viewerId: string): Correction[] {
+  return db.corrections.filter(c => c.uid === viewerId || (canView(viewerId, c.uid).ok && (userById(c.uid)?.leaderId === viewerId || userById(viewerId)?.role === 'president')));
+}
+export function reviewCorrection(viewerId: string, id: string, approve: boolean, note: string) {
+  const c = db.corrections.find(x => x.id === id);
+  if (!c) throw new Error('Not found');
+  const reviewer = userById(viewerId);
+  const owner = userById(c.uid);
+  const allowed = !!reviewer && !!owner && viewerId !== c.uid && canView(viewerId, c.uid).ok && (owner.leaderId === viewerId || reviewer.role === 'president');
+  if (!allowed) { audit(viewerId, 'correction.review', id, 'Not authorized to review', 'denied'); persist(); throw new AccessDenied('Only the reporting leader or temple president can review this request.'); }
+  c.status = approve ? 'approved' : 'rejected'; c.reviewer = viewerId; c.reviewedAt = nowStamp(); c.note = note;
+  if (approve) {
+    const k = ekey(c.uid, c.date);
+    const orig = db.entries[k];
+    const { history, ...snap } = orig;
+    const next: Entry = { ...orig, ...c.proposed, version: orig.version + 1 } as Entry;
+    next.score = computeScore(next, db.rules.find(r => r.id === orig.score?.ruleId) || ruleFor(db.rules, owner!.templeId, c.date));
+    next.history = [...(history || []), { version: orig.version, entry: snap, replacedAt: nowStamp(), by: viewerId, reason: c.reason }];
+    db.entries[k] = next;
+  }
+  notify(c.uid, 'correction', `Your correction request for ${c.date} was ${approve ? 'approved' : 'not approved'}.`, 'calendar');
+  audit(viewerId, approve ? 'correction.approve' : 'correction.reject', ekey(c.uid, c.date), note || (approve ? 'Approved; original preserved as previous version' : 'Rejected'));
+  persist();
+}
+
+// ---------- guidance & notifications ----------
+export function notify(uid: string, kind: string, text: string, link?: string) {
+  db.notifs.unshift({ id: uidGen('n'), uid, at: nowStamp(), kind, text, read: false, link });
+}
+export function notifications(viewerId: string) { return db.notifs.filter(n => n.uid === viewerId).sort((a, b) => (a.at < b.at ? 1 : -1)); }
+export function markRead(viewerId: string, id?: string) { db.notifs.forEach(n => { if (n.uid === viewerId && (!id || n.id === id)) n.read = true; }); persist(); }
+
+export function feedbackThread(viewerId: string, devoteeId: string) {
+  if (viewerId !== devoteeId) {
+    const d = userById(devoteeId);
+    if (!d || !chain(devoteeId).some(l => l.id === viewerId)) { assertView(viewerId, devoteeId, 'Read guidance'); }
+  }
+  return db.feedback.filter(f => f.to === devoteeId || f.from === devoteeId).sort((a, b) => (a.at < b.at ? -1 : 1));
+}
+export function sendFeedback(viewerId: string, to: string, text: string, kind: 'encouragement' | 'guidance' | 'question') {
+  const v = userById(viewerId), t = userById(to);
+  if (!v || !t) throw new Error('Unknown user');
+  const isLeaderOf = canView(viewerId, to).ok && viewerId !== to;
+  const isOwnLeader = t.id === v.leaderId;
+  if (!isLeaderOf && !isOwnLeader) { audit(viewerId, 'guidance.send', to, 'Not in hierarchy', 'denied'); persist(); throw new AccessDenied('You can only message people in your reporting line.'); }
+  db.feedback.push({ id: uidGen('f'), from: viewerId, to, at: nowStamp(), text, kind });
+  notify(to, kind === 'question' ? 'guidance-request' : 'guidance', kind === 'question' ? `${v.name} sent you a question.` : `New ${kind} from ${displayName(v)}.`, 'guidance');
+  audit(viewerId, 'guidance.send', to, kind);
+  persist();
+}
+
+// ---------- profile & management ----------
+export function updateTargets(viewerId: string, rounds: number, readMin: number) {
+  const u = userById(viewerId)!; u.targets = { rounds, readMin }; audit(viewerId, 'profile.update', viewerId, `Targets: ${rounds} rounds, ${readMin} min`); persist();
+}
+export function updatePrefs(viewerId: string, prefs: Partial<User['prefs']>) { const u = userById(viewerId)!; u.prefs = { ...u.prefs, ...prefs }; persist(); }
+
+function assertTempleAdmin(viewerId: string, templeId: string | null) {
+  const v = userById(viewerId);
+  if (v?.role === 'admin') return;
+  if (v?.role === 'president' && v.templeId === templeId) return;
+  audit(viewerId, 'admin.action', String(templeId), 'Not authorized', 'denied'); persist();
+  throw new AccessDenied('Only the temple president or a platform administrator can do this.');
+}
+
+export function reassign(viewerId: string, uid: string, newLeader: string) {
+  const u = userById(uid), L = userById(newLeader);
+  if (!u || !L) throw new Error('Unknown user');
+  assertTempleAdmin(viewerId, u.templeId);
+  if (L.id === u.id || descendants(u.id).some(d => d.id === L.id)) throw new Error(`Circular reporting: ${L.name} already reports (directly or indirectly) to ${u.name}.`);
+  if (L.templeId !== u.templeId) throw new Error('Cross-temple reporting is not allowed without explicit authorization.');
+  db.hier.unshift({ uid, from: u.leaderId, to: L.id, at: nowStamp(), by: viewerId });
+  u.leaderId = L.id;
+  u.groupId = L.groupId ?? u.groupId;
+  if (L.role === 'devotee') L.role = 'leader';
+  notify(L.id, 'assignment', `${u.name} now reports to you.`, 'congregation');
+  audit(viewerId, 'hierarchy.reassign', uid, `New leader: ${L.name}`);
+  persist();
+}
+export function setActive(viewerId: string, uid: string, active: boolean) {
+  const u = userById(uid)!; assertTempleAdmin(viewerId, u.templeId); u.active = active;
+  audit(viewerId, active ? 'user.activate' : 'user.deactivate', uid, u.name); persist();
+}
+/** Initiated devotees must give both an initiated name and their Guru Maharaj; uninitiated devotees carry neither. */
+function cleanDetails<T extends DevoteeDetails>(d: T): T {
+  if (!d.name.trim()) throw new Error('Please enter the devotee\'s original (legal) name.');
+  if (!d.isInitiated) return { ...d, initiatedName: undefined, deekshaGuru: undefined };
+  if (!d.initiatedName?.trim() || !d.deekshaGuru?.trim()) throw new Error('For an initiated devotee, please enter the initiated name and Guru Maharaj (Deeksha Guru).');
+  return { ...d, initiatedName: d.initiatedName.trim(), deekshaGuru: d.deekshaGuru.trim() };
+}
+export function invite(viewerId: string, input: DevoteeDetails & { leaderId: string }) {
+  const data = cleanDetails(input);
+  const v = userById(viewerId)!; const L = userById(data.leaderId)!;
+  if (!(v.role === 'president' || canView(viewerId, L.id).ok || L.id === viewerId)) throw new AccessDenied('You can only invite into your own hierarchy.');
+  db.invites.unshift({ id: uidGen('i'), ...data, templeId: L.templeId!, at: nowStamp(), by: viewerId, status: v.role === 'president' ? 'approved' : 'pending' });
+  if (v.role === 'president') createUser(viewerId, data, L);
+  audit(viewerId, 'invite.create', data.email, `Invite for ${data.name}`);
+  persist();
+}
+function createUser(viewerId: string, data: DevoteeDetails & { leaderId: string }, L: User) {
+  const today = todayISO();
+  const u: User = { id: uidGen('u'), devoteeId: 'SS-' + (2000 + db.users.length), name: data.name, isInitiated: data.isInitiated, initiatedName: data.initiatedName, deekshaGuru: data.deekshaGuru, email: data.email, mobile: data.mobile, templeId: L.templeId, leaderId: L.id, role: 'devotee', groupId: L.groupId, joined: today, startDate: today, targets: { rounds: 16, readMin: 120 }, active: true, archetype: 'new', hue: Math.floor(Math.random() * 360), prefs: { reminder: '20:30', weekly: true, monthly: true, lang: 'en' } };
+  db.users.push(u);
+  notify(L.id, 'assignment', `${u.name} joined and reports to you.`, 'congregation');
+  audit(viewerId, 'user.create', u.id, `Created ${u.name} under ${L.name}`);
+}
+export function reviewInvite(viewerId: string, id: string, approve: boolean) {
+  const inv = db.invites.find(i => i.id === id)!; assertTempleAdmin(viewerId, inv.templeId);
+  inv.status = approve ? 'approved' : 'declined';
+  if (approve) createUser(viewerId, inv, userById(inv.leaderId)!);
+  persist();
+}
+export function invitesFor(viewerId: string) {
+  const v = userById(viewerId)!;
+  return db.invites.filter(i => (v.role === 'president' && i.templeId === v.templeId) || v.role === 'admin' || i.by === viewerId);
+}
+
+export function rulesFor(templeId: string): RuleVersion[] { return db.rules.filter(r => r.templeId === templeId).sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? 1 : -1)); }
+export function addRuleVersion(viewerId: string, r: Omit<RuleVersion, 'id' | 'createdBy' | 'createdAt'>) {
+  assertTempleAdmin(viewerId, r.templeId);
+  if (r.effectiveFrom < todayISO()) throw new Error('New scoring rules can only take effect from today or a future date, so past scores stay as they were.');
+  if (r.mangala + r.sb + r.chantMax + r.readMax !== 100) throw new Error(`Activity maximums add up to ${r.mangala + r.sb + r.chantMax + r.readMax}; the standard score must total 100.`);
+  db.rules = db.rules.filter(x => !(x.templeId === r.templeId && x.effectiveFrom === r.effectiveFrom));
+  const nr: RuleVersion = { ...r, id: uidGen('r'), createdBy: viewerId, createdAt: nowStamp() };
+  db.rules.push(nr);
+  audit(viewerId, 'scoring_rule.create', nr.id, `Effective ${r.effectiveFrom}`);
+  persist();
+}
+export function updateTemple(viewerId: string, id: string, patch: Partial<Temple>) {
+  assertTempleAdmin(viewerId, id);
+  const t = templeById(id)!; Object.assign(t, patch);
+  audit(viewerId, 'temple.update', id, Object.keys(patch).join(', '));
+  persist();
+}
+export function createTemple(viewerId: string, name: string, city: string, presidentName: string, email: string) {
+  if (userById(viewerId)?.role !== 'admin') throw new AccessDenied('Only platform administrators can create temples.');
+  const id = uidGen('t');
+  const pid = uidGen('u');
+  const today = todayISO();
+  db.temples.push({ id, name, city, tz: 'Asia/Kolkata', presidentId: pid, backfillDays: 1, green: 75, amber: 50, reminder: '20:30', active: true, created: today });
+  db.users.push({ id: pid, devoteeId: 'SS-' + (2000 + db.users.length), name: presidentName, isInitiated: false, email, mobile: '', templeId: id, leaderId: null, role: 'president', groupId: null, joined: today, startDate: today, targets: { rounds: 16, readMin: 120 }, active: true, archetype: 'new', hue: 30, prefs: { reminder: '20:30', weekly: true, monthly: true, lang: 'en' } });
+  const base = db.rules.find(r => r.id === 'r_t2_v1')!;
+  db.rules.push({ ...base, id: uidGen('r'), templeId: id, effectiveFrom: today, createdBy: viewerId, createdAt: nowStamp() });
+  audit(viewerId, 'temple.create', id, `${name}; president ${presidentName}`);
+  persist();
+}
+export function grantSupport(adminId: string, uid: string, reason: string) {
+  const u = userById(uid)!;
+  const pres = userById(templeById(u.templeId)?.presidentId);
+  db.grants.push({ id: uidGen('g'), adminId, uid, reason, at: nowStamp(), until: new Date(Date.now() + 3600000).toISOString(), approvedBy: pres?.id || '' });
+  audit(adminId, 'support_access.grant', uid, `${reason} (approved by temple president, expires in 1 hour)`);
+  persist();
+}
+export function auditLog(viewerId: string) {
+  const v = userById(viewerId);
+  if (v?.role === 'admin') return db.audit;
+  if (v?.role === 'president') { const ids = new Set(db.users.filter(u => u.templeId === v.templeId).map(u => u.id)); return db.audit.filter(a => ids.has(a.actor)); }
+  throw new AccessDenied('Audit logs are limited to administrators and temple presidents.');
+}
+export function logEvent(actor: string, action: string, target: string, detail: string) { audit(actor, action, target, detail); persist(); }
+
+export function platformStats() {
+  const today = todayISO();
+  const all = Object.values(db.entries);
+  return {
+    temples: db.temples.length, users: db.users.length, active: db.users.filter(u => u.active).length,
+    submissionsToday: all.filter(e => e.date === today && e.status === 'submitted').length,
+    submissions30: all.filter(e => e.date >= addDays(today, -30) && e.status === 'submitted').length,
+    drafts: all.filter(e => e.status === 'draft').length,
+    byTemple: db.temples.map(t => ({ t, users: db.users.filter(u => u.templeId === t.id).length, subs: all.filter(e => e.status === 'submitted' && e.date >= addDays(today, -30) && userById(e.uid)?.templeId === t.id).length })),
+  };
+}
+
+export const db_ = () => db;
+export const lateFlag = (e: Entry) => !!e.submittedAt && stampDate(e.submittedAt) > e.date;
+export type { Role };
