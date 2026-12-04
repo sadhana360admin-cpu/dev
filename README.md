@@ -9,15 +9,18 @@ It is an installable web app (PWA): on a phone, open it in the browser and choos
 
 ## Status
 
-This is step 1 of the production build. The app runs entirely in the browser on
-**fictional demo data** (stored in the browser's local storage), so it needs no accounts
-or servers yet. Use the demo accounts on the sign-in page to try each role.
+The app runs on a Supabase database (project **sadhanasetu**, Mumbai region). People sign in
+with a code emailed to them, or a password they set, and accounts are created by invitation.
+To set up the database, follow **[docs/SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md)**.
+
+The sign-in page also has **Explore the demo**, which runs the app on fictional data kept in
+the browser, with demo accounts for each role.
 
 | Step | What | Status |
 | --- | --- | --- |
-| 1 | Scaffold the app (React + TypeScript + Vite PWA) and port the prototype | this PR |
-| 2 | Supabase sign-in and row-level security | next |
-| 3 | Devotee self-registration with temple manager / president approval | |
+| 1 | Scaffold the app (React + TypeScript + Vite PWA) and port the prototype | done |
+| 2 | Supabase sign-in and row-level security | done |
+| 3 | Devotee self-registration with temple manager / president approval | next |
 | 4 | Testing | |
 | 5 | Deploy to Vercel with our own domain | |
 | 6 | SMS reminders and codes via MSG91 | later |
@@ -39,7 +42,9 @@ npm run preview    # serve the production build at http://localhost:4173
 | --- | --- |
 | `src/main.tsx` | Starts the app |
 | `src/app.tsx` | App shell, navigation and routing by role |
-| `src/api.ts` | **The data layer.** Every read and write goes through here, and it enforces the same access rules as the database policies. Step 2 replaces its demo storage with Supabase. |
+| `src/api.ts` | **The data layer.** Every read and write goes through here. In live mode it loads what the signed-in person may see and sends each change to the database; in demo mode it uses the seed data. |
+| `src/backend/` | Supabase connection (`remote.ts`) and settings (`config.ts`) |
+| `src/live.tsx` | Sign-in, account status and password screens for live mode |
 | `src/seed.ts` | Fictional demo temples, devotees and 90 days of Sadhana |
 | `src/core.ts` | Data types, date helpers and the scoring engine |
 | `src/stats.ts` | Summaries, streaks and insights |
@@ -49,7 +54,9 @@ npm run preview    # serve the production build at http://localhost:4173
 | `src/temple.tsx` | Temple president and administrator views |
 | `src/misc.tsx` | Reports (PDF and Excel export), notifications, profile and sign-in |
 | `src/ui.tsx`, `src/charts.tsx` | Shared components and charts |
-| `supabase/schema.sql` | Production database schema with row-level security, for step 2 |
+| `supabase/schema.sql` | The whole database: tables, row-level security, and the "App API" functions the app calls |
+| `docs/SUPABASE_SETUP.md` | One-time database setup steps |
+| `tests/` | Database security tests and a browser test, run against a local copy (see `tests/README.md`) |
 | `public/` | App icons; `npm run icons` regenerates the PNGs from `icon.svg` |
 
 ## Devotee details

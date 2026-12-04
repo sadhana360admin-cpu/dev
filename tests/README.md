@@ -1,0 +1,22 @@
+# Tests
+
+Both suites run against a local PostgreSQL 15+ database, through a small stand-in for
+Supabase (`tests/backend/mock-supabase.mjs`) that speaks the same Auth and RPC protocol as
+the real service. Every sign-in code there is `123456`.
+
+```bash
+# once per run: fresh local database from supabase/schema.sql
+tests/backend/reset-db.sh
+# in another terminal: the local Supabase stand-in on port 54321
+npm run mock-supabase
+
+# database API and row-level security (13 checks)
+npm run test:backend
+
+# browser test of the whole app in live mode (16 checks)
+tests/backend/reset-db.sh
+VITE_SUPABASE_URL=http://localhost:54321 VITE_SUPABASE_PUBLISHABLE_KEY=mock npm run dev   # another terminal
+npm run test:e2e        # needs Playwright with Chromium installed
+```
+
+Set `PGUSER`, `PGHOST` etc. if your local PostgreSQL needs them.

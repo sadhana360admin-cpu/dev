@@ -1,9 +1,20 @@
-// Mock backend. Every read and write goes through these functions, which enforce the same
-// rules the production Postgres row-level-security policies enforce (see schema.sql).
+// The data layer. Every read and write in the app goes through these functions.
+//
+// Demo mode: data is the fictional seed, kept in this browser's local storage.
+// Live mode: data is a snapshot of what the signed-in person may see, loaded from Supabase
+// (row-level security decides what is included). Writes update the screen straight away and
+// are sent to the database in order; after structural changes the snapshot is reloaded.
+// The checks below mirror the database's rules so people get instant, clear messages, but the
+// database is what actually enforces them.
 import {
   DB, User, Entry, DevoteeDetails, Correction, ekey, todayISO, addDays, computeScore, ruleFor, nowStamp, uidGen, RuleVersion, Temple, stampDate, Role,
 } from './core';
 import { seed } from './seed';
+import { getMode } from './backend/config';
+import { call, Refused } from './backend/remote';
+
+export const mode = getMode();
+export const isLive = () => mode === 'live';
 
 const KEY = 'sadhanasetu-demo-v1';
 let db: DB;
@@ -17,20 +28,54 @@ function load(): DB {
   } catch { /* storage unavailable: run in memory */ }
   return seed();
 }
-db = load();
+const emptyDB = (): DB => ({ version: 4, seededOn: todayISO(), temples: [], users: [], groups: [], rules: [], entries: {}, feedback: [], notifs: [], corrections: [], audit: [], hier: [], invites: [], grants: [] });
+db = isLive() ? emptyDB() : load();
 let saveTimer: number | undefined;
 function persist() {
   rev++;
   listeners.forEach(l => l());
+  if (isLive()) return; // live data is never stored in the browser
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch { /* ignore */ } }, 300);
 }
+
+// ---------- live database ----------
+const errorListeners = new Set<(m: string) => void>();
+/** Errors from background saves (the screen is reloaded from the database when one happens). */
+export function onRemoteError(fn: (m: string) => void) { errorListeners.add(fn); return () => { errorListeners.delete(fn); }; }
+let queue: Promise<void> = Promise.resolve();
+/** Load everything the signed-in person may see. */
+export async function refresh() {
+  const snap = await call<DB & { me: string }>('app_snapshot');
+  const { me: _me, ...data } = snap;
+  db = { ...emptyDB(), ...data, entries: data.entries || {} };
+  persist();
+  return snap.me;
+}
+export function clearLive() { db = emptyDB(); persist(); }
+/** Send a write to the database, in order with earlier ones. Resolves once it is saved. */
+function remote(fn: string, args: Record<string, unknown>, reload = true): Promise<void> {
+  if (!isLive()) return Promise.resolve();
+  const run = queue.then(async () => {
+    try { await call(fn, args); }
+    catch (e) {
+      errorListeners.forEach(l => l((e as Error).message));
+      await refresh().catch(() => undefined);
+      throw e;
+    }
+    if (reload) await refresh().catch(() => undefined);
+  });
+  queue = run.catch(() => undefined);
+  return run;
+}
+/** Wait until every pending write has reached the database. */
+export const flush = () => queue;
 export function subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 export function revision() { return rev; }
 export function resetDemo() { db = seed(); try { localStorage.removeItem(KEY); } catch { /* ignore */ } persist(); }
 export function raw(): DB { return db; } // used only by the demo guide to show isolation results
 
-export class AccessDenied extends Error { constructor(msg: string) { super(msg); this.name = 'AccessDenied'; } }
+export class AccessDenied extends Refused {}
 
 function audit(actor: string, action: string, target: string, detail: string, outcome: 'ok' | 'denied' = 'ok') {
   db.audit.unshift({ id: uidGen('au'), at: nowStamp(), actor, action, target, outcome, detail });
@@ -158,6 +203,7 @@ export function saveDraft(viewerId: string, e: Entry): Entry {
   const saved: Entry = { ...e, status: 'draft', savedAt: nowStamp(), score: undefined };
   db.entries[ekey(e.uid, e.date)] = saved;
   persist();
+  remote('save_draft', { p_entry: saved }, false).catch(() => undefined);
   return saved;
 }
 
@@ -183,6 +229,10 @@ export function submit(viewerId: string, e: Entry): Entry {
   const u = userById(e.uid);
   if (e.refl.guide && u?.leaderId) notify(u.leaderId, 'guidance-request', `${u.name} asked for guidance (${e.date}).`, 'guidance');
   persist();
+  if (isLive()) {
+    remote('save_draft', { p_entry: { ...e, status: 'draft' } }, false).catch(() => undefined);
+    remote('submit_sadhana', { p_date: e.date }).catch(() => undefined);
+  }
   return final;
 }
 
@@ -198,6 +248,7 @@ export function requestCorrection(viewerId: string, uid: string, date: string, r
   if (u?.leaderId) notify(u.leaderId, 'correction', `${u.name} requested a correction for ${date}.`, 'corrections');
   audit(viewerId, 'correction.request', ekey(uid, date), reason);
   persist();
+  remote('request_correction', { p_date: date, p_reason: reason, p_proposed: proposed }).catch(() => undefined);
   return c;
 }
 export function correctionsFor(viewerId: string): Correction[] {
@@ -223,6 +274,7 @@ export function reviewCorrection(viewerId: string, id: string, approve: boolean,
   notify(c.uid, 'correction', `Your correction request for ${c.date} was ${approve ? 'approved' : 'not approved'}.`, 'calendar');
   audit(viewerId, approve ? 'correction.approve' : 'correction.reject', ekey(c.uid, c.date), note || (approve ? 'Approved; original preserved as previous version' : 'Rejected'));
   persist();
+  remote('review_correction', { p_request: id, p_approve: approve, p_note: note }).catch(() => undefined);
 }
 
 // ---------- guidance & notifications ----------
@@ -230,7 +282,11 @@ export function notify(uid: string, kind: string, text: string, link?: string) {
   db.notifs.unshift({ id: uidGen('n'), uid, at: nowStamp(), kind, text, read: false, link });
 }
 export function notifications(viewerId: string) { return db.notifs.filter(n => n.uid === viewerId).sort((a, b) => (a.at < b.at ? 1 : -1)); }
-export function markRead(viewerId: string, id?: string) { db.notifs.forEach(n => { if (n.uid === viewerId && (!id || n.id === id)) n.read = true; }); persist(); }
+export function markRead(viewerId: string, id?: string) {
+  db.notifs.forEach(n => { if (n.uid === viewerId && (!id || n.id === id)) n.read = true; });
+  persist();
+  remote('mark_notifications_read', { p_id: id ?? null }, false).catch(() => undefined);
+}
 
 export function feedbackThread(viewerId: string, devoteeId: string) {
   if (viewerId !== devoteeId) {
@@ -249,13 +305,18 @@ export function sendFeedback(viewerId: string, to: string, text: string, kind: '
   notify(to, kind === 'question' ? 'guidance-request' : 'guidance', kind === 'question' ? `${v.name} sent you a question.` : `New ${kind} from ${displayName(v)}.`, 'guidance');
   audit(viewerId, 'guidance.send', to, kind);
   persist();
+  remote('send_feedback', { p_to: to, p_text: text, p_kind: kind }).catch(() => undefined);
 }
 
 // ---------- profile & management ----------
 export function updateTargets(viewerId: string, rounds: number, readMin: number) {
   const u = userById(viewerId)!; u.targets = { rounds, readMin }; audit(viewerId, 'profile.update', viewerId, `Targets: ${rounds} rounds, ${readMin} min`); persist();
+  remote('update_targets', { p_rounds: rounds, p_read_minutes: readMin }, false).catch(() => undefined);
 }
-export function updatePrefs(viewerId: string, prefs: Partial<User['prefs']>) { const u = userById(viewerId)!; u.prefs = { ...u.prefs, ...prefs }; persist(); }
+export function updatePrefs(viewerId: string, prefs: Partial<User['prefs']>) {
+  const u = userById(viewerId)!; u.prefs = { ...u.prefs, ...prefs }; persist();
+  remote('update_prefs', { p_prefs: prefs }, false).catch(() => undefined);
+}
 
 function assertTempleAdmin(viewerId: string, templeId: string | null) {
   const v = userById(viewerId);
@@ -278,10 +339,12 @@ export function reassign(viewerId: string, uid: string, newLeader: string) {
   notify(L.id, 'assignment', `${u.name} now reports to you.`, 'congregation');
   audit(viewerId, 'hierarchy.reassign', uid, `New leader: ${L.name}`);
   persist();
+  remote('reassign_leader', { p_devotee: uid, p_leader: newLeader }).catch(() => undefined);
 }
 export function setActive(viewerId: string, uid: string, active: boolean) {
   const u = userById(uid)!; assertTempleAdmin(viewerId, u.templeId); u.active = active;
   audit(viewerId, active ? 'user.activate' : 'user.deactivate', uid, u.name); persist();
+  remote('set_user_active', { p_user: uid, p_active: active }).catch(() => undefined);
 }
 /** Initiated devotees must give both an initiated name and their Guru Maharaj; uninitiated devotees carry neither. */
 function cleanDetails<T extends DevoteeDetails>(d: T): T {
@@ -295,9 +358,11 @@ export function invite(viewerId: string, input: DevoteeDetails & { leaderId: str
   const v = userById(viewerId)!; const L = userById(data.leaderId)!;
   if (!(v.role === 'president' || canView(viewerId, L.id).ok || L.id === viewerId)) throw new AccessDenied('You can only invite into your own hierarchy.');
   db.invites.unshift({ id: uidGen('i'), ...data, templeId: L.templeId!, at: nowStamp(), by: viewerId, status: v.role === 'president' ? 'approved' : 'pending' });
-  if (v.role === 'president') createUser(viewerId, data, L);
+  // In live mode the account is created when the invited person first signs in.
+  if (v.role === 'president' && !isLive()) createUser(viewerId, data, L);
   audit(viewerId, 'invite.create', data.email, `Invite for ${data.name}`);
   persist();
+  return remote('create_invite', { p_invite: data });
 }
 function createUser(viewerId: string, data: DevoteeDetails & { leaderId: string }, L: User) {
   const today = todayISO();
@@ -309,8 +374,9 @@ function createUser(viewerId: string, data: DevoteeDetails & { leaderId: string 
 export function reviewInvite(viewerId: string, id: string, approve: boolean) {
   const inv = db.invites.find(i => i.id === id)!; assertTempleAdmin(viewerId, inv.templeId);
   inv.status = approve ? 'approved' : 'declined';
-  if (approve) createUser(viewerId, inv, userById(inv.leaderId)!);
+  if (approve && !isLive()) createUser(viewerId, inv, userById(inv.leaderId)!);
   persist();
+  remote('review_invite', { p_id: id, p_approve: approve }).catch(() => undefined);
 }
 export function invitesFor(viewerId: string) {
   const v = userById(viewerId)!;
@@ -327,15 +393,18 @@ export function addRuleVersion(viewerId: string, r: Omit<RuleVersion, 'id' | 'cr
   db.rules.push(nr);
   audit(viewerId, 'scoring_rule.create', nr.id, `Effective ${r.effectiveFrom}`);
   persist();
+  remote('add_rule_version', { p_rule: r }).catch(() => undefined);
 }
 export function updateTemple(viewerId: string, id: string, patch: Partial<Temple>) {
   assertTempleAdmin(viewerId, id);
   const t = templeById(id)!; Object.assign(t, patch);
   audit(viewerId, 'temple.update', id, Object.keys(patch).join(', '));
   persist();
+  remote('update_temple', { p_id: id, p_patch: patch }).catch(() => undefined);
 }
 export function createTemple(viewerId: string, name: string, city: string, presidentName: string, email: string) {
   if (userById(viewerId)?.role !== 'admin') throw new AccessDenied('Only platform administrators can create temples.');
+  if (isLive()) return remote('create_temple', { p_name: name, p_city: city, p_president_name: presidentName, p_email: email });
   const id = uidGen('t');
   const pid = uidGen('u');
   const today = todayISO();
@@ -345,8 +414,10 @@ export function createTemple(viewerId: string, name: string, city: string, presi
   db.rules.push({ ...base, id: uidGen('r'), templeId: id, effectiveFrom: today, createdBy: viewerId, createdAt: nowStamp() });
   audit(viewerId, 'temple.create', id, `${name}; president ${presidentName}`);
   persist();
+  return Promise.resolve();
 }
 export function grantSupport(adminId: string, uid: string, reason: string) {
+  if (isLive()) throw new Error('Support access requests will arrive in a later update. For now, ask the temple president to look at the record.');
   const u = userById(uid)!;
   const pres = userById(templeById(u.templeId)?.presidentId);
   db.grants.push({ id: uidGen('g'), adminId, uid, reason, at: nowStamp(), until: new Date(Date.now() + 3600000).toISOString(), approvedBy: pres?.id || '' });
@@ -359,7 +430,10 @@ export function auditLog(viewerId: string) {
   if (v?.role === 'president') { const ids = new Set(db.users.filter(u => u.templeId === v.templeId).map(u => u.id)); return db.audit.filter(a => ids.has(a.actor)); }
   throw new AccessDenied('Audit logs are limited to administrators and temple presidents.');
 }
-export function logEvent(actor: string, action: string, target: string, detail: string) { audit(actor, action, target, detail); persist(); }
+export function logEvent(actor: string, action: string, target: string, detail: string) {
+  audit(actor, action, target, detail); persist();
+  remote('log_event', { p_action: action, p_target: target, p_detail: detail }, false).catch(() => undefined);
+}
 
 export function platformStats() {
   const today = todayISO();

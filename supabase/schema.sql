@@ -1,7 +1,16 @@
--- SadhanaSetu: production schema for Supabase (PostgreSQL 15+)
+-- SadhanaSetu: production database for Supabase (PostgreSQL 15+)
 -- Multi-temple, hierarchy-based access with row-level security, locked submissions,
 -- versioned scoring rules, auditable corrections and audit logging.
--- Run in the Supabase SQL editor or as a migration. All names are snake_case.
+--
+-- HOW TO INSTALL: open your Supabase project > SQL Editor > New query, paste this whole
+-- file and press Run. It runs as one transaction: either everything is created or nothing is.
+-- Run it once, on an empty project. See docs/SUPABASE_SETUP.md for the full steps.
+--
+-- The app talks to the database only through the functions in the "App API" section at the
+-- end. Row-level security still guards every table, so a signed-in person can only ever read
+-- or change what the policies below allow.
+
+begin;
 
 create extension if not exists pgcrypto;
 create extension if not exists citext;
@@ -72,7 +81,7 @@ create table devotee_profiles (
   initiated_name    text,                                -- spiritual name, only if initiated
   deeksha_guru      text,                                -- Guru Maharaj (Deeksha Guru), only if initiated
   photo_path        text,                                -- Supabase Storage object path
-  temple_id         uuid not null references temples(id),
+  temple_id         uuid references temples(id),       -- null only for platform administrators
   group_id          uuid references congregation_groups(id),
   joined_on         date not null default current_date,
   tracking_start    date not null default current_date,
@@ -497,63 +506,7 @@ language sql stable as $$
   where r.temple_id = p_temple and v.effective_from <= p_date order by v.effective_from desc limit 1;
 $$;
 
--- The only way to finalize a record. Clients never send scores.
-create or replace function submit_sadhana(p_date date) returns daily_sadhana_scores
-language plpgsql security definer set search_path = public as $$
-declare d daily_sadhana; s daily_sadhana_scores;
-begin
-  select * into d from daily_sadhana where devotee_id = auth.uid() and sadhana_date = p_date for update;
-  if not found then raise exception 'No draft for this date'; end if;
-  if d.status = 'submitted' then
-    insert into audit_logs(actor_id, temple_id, action, target, outcome) values (auth.uid(), d.temple_id, 'sadhana.submit', d.id::text, 'denied');
-    raise exception 'A final submission already exists for this date';
-  end if;
-  if d.wake_time is null or d.mangala_arati is null or d.sb_class is null then raise exception 'Wake-up time, Mangala Arati and SB class are required'; end if;
-  s := compute_score(d.id, rule_version_for(d.temple_id, d.sadhana_date));
-  insert into daily_sadhana_scores select s.*;
-  update daily_sadhana set status = 'submitted', submitted_at = now(), submitted_by = auth.uid() where id = d.id;
-  insert into audit_logs(actor_id, temple_id, action, target, detail)
-    values (auth.uid(), d.temple_id, 'sadhana.submit', d.id::text, jsonb_build_object('standard', s.standard_total, 'additional', s.additional_score));
-  insert into notifications(user_id, kind, body, link)
-    values (auth.uid(), 'submitted', format('Sadhana for %s submitted. Score %s/100.', p_date, s.standard_total), 'calendar');
-  return s;
-end $$;
-
--- Approve a correction: snapshot the current version, apply the change, rescore with the ORIGINAL rule version.
-create or replace function approve_correction(p_request uuid, p_note text default null) returns void
-language plpgsql security definer set search_path = public as $$
-declare c correction_requests; d daily_sadhana; old_rule uuid; s daily_sadhana_scores; snap jsonb;
-begin
-  select * into c from correction_requests where id = p_request and status = 'pending' for update;
-  if not found then raise exception 'Request not found or already reviewed'; end if;
-  select * into d from daily_sadhana where id = c.sadhana_id for update;
-  if not ((exists (select 1 from devotee_hierarchy where devotee_id = d.devotee_id and leader_id = auth.uid() and valid_to is null)
-          or has_role('temple_president', d.temple_id)) and auth.uid() <> d.devotee_id) then
-    insert into audit_logs(actor_id, temple_id, action, target, outcome) values (auth.uid(), d.temple_id, 'correction.approve', p_request::text, 'denied');
-    raise exception 'Not authorized to review this request';
-  end if;
-  select to_jsonb(d) || jsonb_build_object('chanting', (select to_jsonb(x) from chanting_details x where sadhana_id = d.id),
-         'activities', (select coalesce(jsonb_agg(x), '[]') from reading_hearing_details x where sadhana_id = d.id)) into snap;
-  insert into daily_sadhana_versions(sadhana_id, version, snapshot, replaced_by, reason) values (d.id, d.version, snap, auth.uid(), c.reason);
-  select rule_version_id into old_rule from daily_sadhana_scores where sadhana_id = d.id and version = d.version;
-  perform set_config('sadhana.correction', 'on', true);
-  update daily_sadhana set
-    mangala_arati = coalesce((c.proposed->>'mangala_arati')::boolean, mangala_arati),
-    sb_class      = coalesce((c.proposed->>'sb_class')::boolean, sb_class),
-    wake_time     = coalesce((c.proposed->>'wake_time')::time, wake_time),
-    bed_time      = coalesce((c.proposed->>'bed_time')::time, bed_time),
-    version       = version + 1
-  where id = d.id;
-  if c.proposed ? 'rounds' then
-    update chanting_details set rounds_before_10 = (c.proposed->'rounds'->>0)::int, rounds_10_to_18 = (c.proposed->'rounds'->>1)::int,
-           rounds_18_to_21 = (c.proposed->'rounds'->>2)::int, rounds_after_21 = (c.proposed->'rounds'->>3)::int where sadhana_id = d.id;
-  end if;
-  perform set_config('sadhana.correction', 'off', true);
-  s := compute_score(d.id, old_rule);
-  insert into daily_sadhana_scores select s.*;
-  update correction_requests set status = 'approved', reviewer_id = auth.uid(), reviewed_at = now(), review_note = p_note where id = c.id;
-  insert into audit_logs(actor_id, temple_id, action, target, detail) values (auth.uid(), d.temple_id, 'correction.approve', d.id::text, c.proposed);
-end $$;
+-- submit_sadhana() and review_correction() are defined in the App API section below.
 
 -- Current score per record (latest version) for dashboards.
 create view sadhana_current with (security_invoker = true) as
@@ -671,6 +624,607 @@ create policy grants_create on support_access_grants for insert with check (
 create policy audit_read on audit_logs for select using (has_role('platform_admin') or has_role('temple_president', temple_id));
 -- Inserts into audit_logs happen only from SECURITY DEFINER functions and triggers (no insert policy for clients).
 
--- Lock down function execution to signed-in users.
-revoke execute on function compute_score(uuid, uuid) from public, anon, authenticated;
-grant execute on function submit_sadhana(date), approve_correction(uuid, text) to authenticated;
+-- ============================================================================
+-- Invitations (accounts are created when an invited person first signs in)
+-- ============================================================================
+create sequence devotee_code_seq start 1001;
+
+create table invites (
+  id              uuid primary key default gen_random_uuid(),
+  temple_id       uuid references temples(id),            -- null only for a platform administrator invite
+  leader_id       uuid references users(id),              -- who the new person will report to
+  role            role_code not null default 'devotee',
+  full_name       text not null check (length(btrim(full_name)) between 1 and 200),
+  email           citext,
+  mobile          text,
+  is_initiated    boolean not null default false,
+  initiated_name  text,
+  deeksha_guru    text,
+  status          text not null default 'pending' check (status in ('pending', 'approved', 'declined')),
+  created_at      timestamptz not null default now(),
+  created_by      uuid references users(id),
+  reviewed_by     uuid references users(id),
+  reviewed_at     timestamptz,
+  claimed_by      uuid references users(id),
+  claimed_at      timestamptz,
+  check (email is not null or mobile is not null),
+  check ((role = 'platform_admin') = (temple_id is null)),
+  constraint invites_initiation_ck check (
+    (is_initiated and nullif(btrim(initiated_name), '') is not null and nullif(btrim(deeksha_guru), '') is not null)
+    or (not is_initiated and initiated_name is null and deeksha_guru is null)
+  )
+);
+create unique index invites_open_email on invites (email) where claimed_at is null and status <> 'declined';
+create index on invites (temple_id, created_at desc);
+
+alter table invites enable row level security;
+create policy invites_read on invites for select using (
+  created_by = auth.uid() or has_role('platform_admin') or has_role('temple_president', temple_id));
+-- All writes to invites go through create_invite(), review_invite(), create_temple() and claim_invite().
+
+-- The roles lookup table is readable by signed-in people only.
+alter table roles enable row level security;
+create policy roles_lookup on roles for select using (auth.uid() is not null);
+
+-- ============================================================================
+-- Internal helpers (not callable by the app)
+-- ============================================================================
+create or replace function _notify(p_user uuid, p_kind text, p_body text, p_link text default null) returns void
+language sql security definer set search_path = public as $$
+  insert into notifications(user_id, kind, body, link) values (p_user, p_kind, p_body, p_link);
+$$;
+
+create or replace function _audit(p_action text, p_target text, p_detail text, p_temple uuid default null, p_outcome text default 'ok') returns void
+language sql security definer set search_path = public as $$
+  insert into audit_logs(actor_id, temple_id, action, target, outcome, detail)
+  values (auth.uid(), coalesce(p_temple, my_temple()), p_action, p_target, p_outcome, to_jsonb(p_detail));
+$$;
+
+create or replace function _deny(p_action text, p_target text, p_message text, p_temple uuid default null) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  -- Denied attempts are logged and the message is returned (not raised), so the audit row is kept.
+  -- App API functions return null on success, or this message when the action was refused.
+  perform _audit(p_action, p_target, p_message, p_temple, 'denied');
+  return p_message;
+end $$;
+
+-- Timestamps in the app's ISO format (UTC, ending in Z).
+create or replace function _ts(t timestamptz) returns text language sql immutable as $$
+  select to_char(t at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+$$;
+
+-- Display name used in notification text.
+create or replace function _name(p_user uuid) returns text
+language sql stable security definer set search_path = public as $$
+  select coalesce(nullif(initiated_name, ''), full_name, 'Someone') from devotee_profiles where user_id = p_user;
+$$;
+
+create or replace function _leader_of(p_user uuid) returns uuid
+language sql stable security definer set search_path = public as $$
+  select leader_id from devotee_hierarchy where devotee_id = p_user and valid_to is null;
+$$;
+
+create or replace function _temple_of(p_user uuid) returns uuid
+language sql stable security definer set search_path = public as $$
+  select temple_id from devotee_profiles where user_id = p_user;
+$$;
+
+create or replace function _is_temple_admin(p_temple uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select has_role('platform_admin') or (p_temple is not null and has_role('temple_president', p_temple));
+$$;
+
+create or replace function _hm(t time) returns text language sql immutable as $$ select to_char(t, 'HH24:MI') $$;
+
+-- One Sadhana record in the app's shape. Runs with the caller's rights, so reflections
+-- the caller may not read come back empty.
+create or replace function _entry_json(p_id uuid, p_with_history boolean default true) returns jsonb
+language sql stable set search_path = public as $$
+  select jsonb_build_object(
+    'uid', d.devotee_id, 'date', d.sadhana_date, 'status', d.status,
+    'wake', coalesce(_hm(d.wake_time), ''), 'mangala', d.mangala_arati, 'sb', d.sb_class,
+    'bed', coalesce(_hm(d.bed_time), ''), 'lastRound', coalesce(_hm(d.last_round_time), ''),
+    'r', jsonb_build_array(coalesce(c.rounds_before_10, 0), coalesce(c.rounds_10_to_18, 0), coalesce(c.rounds_18_to_21, 0), coalesce(c.rounds_after_21, 0)),
+    'acts', coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'type', initcap(a.activity::text), 'name', a.title, 'min', a.minutes, 'notes', coalesce(a.notes, '')) order by a.title)
+                      from reading_hearing_details a where a.sadhana_id = d.id), '[]'::jsonb),
+    'refl', jsonb_build_object('exp', coalesce(r.experience, ''), 'chal', coalesce(r.challenges, ''), 'refl', coalesce(r.reflection, ''),
+                               'guide', coalesce(r.guidance_request, ''), 'plan', coalesce(r.improvement_plan, '')),
+    'savedAt', _ts(d.updated_at), 'submittedAt', _ts(d.submitted_at), 'submittedBy', d.submitted_by, 'version', d.version,
+    'score', (select jsonb_build_object('mangala', s.mangala_score, 'sb', s.sb_score, 'chant', s.chant_score, 'read', s.read_score,
+                'total', s.standard_total, 'bonus', s.additional_score, 'rounds', s.total_rounds, 'early', coalesce(c.rounds_before_10, 0),
+                'extra', s.extra_rounds, 'readMin', s.reading_minutes, 'hearMin', s.hearing_minutes, 'ruleId', s.rule_version_id)
+              from daily_sadhana_scores s where s.sadhana_id = d.id and s.version = d.version),
+    'history', case when p_with_history then
+                 (select jsonb_agg(jsonb_build_object('version', v.version, 'entry', v.snapshot, 'replacedAt', _ts(v.replaced_at), 'by', v.replaced_by, 'reason', v.reason) order by v.version)
+                  from daily_sadhana_versions v where v.sadhana_id = d.id) end
+  )
+  from daily_sadhana d
+  left join chanting_details c on c.sadhana_id = d.id
+  left join sadhana_reflections r on r.sadhana_id = d.id
+  where d.id = p_id;
+$$;
+
+-- ============================================================================
+-- App API: account
+-- ============================================================================
+
+-- Called after every sign-in. Turns an approved invitation for this email into an account.
+-- Returns 'ok' when the account exists, 'pending' when an invitation awaits approval, or 'none'.
+create or replace function claim_invite() returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  me uuid := auth.uid();
+  my_email text := nullif(lower(auth.jwt() ->> 'email'), '');
+  my_phone text := nullif(auth.jwt() ->> 'phone', '');
+  inv invites; lead_group uuid; code text;
+begin
+  if me is null then raise exception 'Not signed in'; end if;
+  if exists (select 1 from users where id = me) then return 'ok'; end if;
+  select * into inv from invites
+   where claimed_at is null and status = 'approved'
+     and ((my_email is not null and email = my_email)
+          or (my_phone is not null and mobile is not null and right(regexp_replace(mobile, '\D', '', 'g'), 10) = right(my_phone, 10)))
+   order by created_at limit 1 for update;
+  if not found then
+    if exists (select 1 from invites where claimed_at is null and status = 'pending'
+               and ((my_email is not null and email = my_email) or (my_phone is not null and right(regexp_replace(mobile, '\D', '', 'g'), 10) = right(my_phone, 10)))) then
+      return 'pending';
+    end if;
+    return 'none';
+  end if;
+
+  insert into users(id, email, mobile, consent_at, created_by) values (me, coalesce(inv.email, my_email), inv.mobile, now(), inv.created_by);
+  select group_id into lead_group from devotee_profiles where user_id = inv.leader_id;
+  code := 'SS-' || nextval('devotee_code_seq');
+  insert into devotee_profiles(user_id, devotee_code, full_name, is_initiated, initiated_name, deeksha_guru, temple_id, group_id, created_by)
+    values (me, code, inv.full_name, inv.is_initiated, inv.initiated_name, inv.deeksha_guru, inv.temple_id, lead_group, inv.created_by);
+
+  if inv.role = 'platform_admin' then
+    insert into user_roles(user_id, role, temple_id, granted_by) values (me, 'platform_admin', null, inv.created_by);
+  else
+    insert into user_roles(user_id, role, temple_id, granted_by) values (me, 'devotee', inv.temple_id, inv.created_by);
+    if inv.role <> 'devotee' then
+      insert into user_roles(user_id, role, temple_id, granted_by) values (me, inv.role, inv.temple_id, inv.created_by);
+    end if;
+    insert into devotee_hierarchy(devotee_id, leader_id, temple_id, created_by) values (me, inv.leader_id, inv.temple_id, inv.created_by);
+    insert into sadhana_targets(devotee_id, created_by) values (me, me);
+    if inv.role = 'temple_president' then
+      update temples set president_id = me where id = inv.temple_id;
+    end if;
+    if inv.leader_id is not null then
+      perform _notify(inv.leader_id, 'assignment', format('%s joined and reports to you.', inv.full_name), 'congregation');
+    end if;
+  end if;
+  update invites set claimed_by = me, claimed_at = now() where id = inv.id;
+  insert into audit_logs(actor_id, temple_id, action, target, detail)
+    values (me, inv.temple_id, 'user.create', me::text, to_jsonb(format('Account created from invitation (%s)', inv.role)));
+  return 'ok';
+end $$;
+
+-- Everything the signed-in person may see, in the app's shape. Runs with the caller's rights,
+-- so row-level security decides what is included.
+create or replace function app_snapshot() returns jsonb
+language sql stable set search_path = public as $$
+  with today as (select (now() at time zone 'Asia/Kolkata')::date as d)
+  select jsonb_build_object(
+    'version', 4,
+    'seededOn', (select d from today),
+    'me', auth.uid(),
+    'temples', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', t.id, 'name', t.name, 'city', coalesce(t.city, ''), 'tz', t.time_zone, 'presidentId', t.president_id,
+        'backfillDays', t.backfill_days, 'green', t.green_threshold, 'amber', t.amber_threshold, 'reminder', _hm(t.reminder_time),
+        'active', t.is_active, 'created', t.created_at::date) order by t.name) from temples t), '[]'::jsonb),
+    'users', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', u.id, 'devoteeId', p.devotee_code, 'name', p.full_name, 'isInitiated', coalesce(p.is_initiated, false),
+        'initiatedName', p.initiated_name, 'deekshaGuru', p.deeksha_guru,
+        'email', coalesce(u.email::text, ''), 'mobile', coalesce(u.mobile, ''), 'templeId', p.temple_id, 'leaderId', h.leader_id,
+        'role', case
+            when exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'platform_admin') then 'admin'
+            when exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'temple_president') then 'president'
+            when exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'senior_leader') then 'senior'
+            when exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'leader') then 'leader'
+            else 'devotee' end,
+        'groupId', p.group_id, 'joined', p.joined_on, 'startDate', p.tracking_start,
+        'targets', jsonb_build_object('rounds', coalesce(tg.rounds, 16), 'readMin', coalesce(tg.read_minutes, 120)),
+        'active', u.is_active, 'archetype', 'live', 'hue', abs(hashtext(u.id::text)) % 360,
+        'prefs', jsonb_build_object('reminder', coalesce(_hm(p.reminder_time), '20:30'), 'weekly', coalesce(p.weekly_summary, true),
+                                    'monthly', coalesce(p.monthly_summary, true), 'lang', coalesce(p.preferred_lang, 'en'))))
+      from users u
+      left join devotee_profiles p on p.user_id = u.id
+      left join devotee_hierarchy h on h.devotee_id = u.id and h.valid_to is null
+      left join lateral (select rounds, read_minutes from sadhana_targets x where x.devotee_id = u.id order by valid_from desc limit 1) tg on true), '[]'::jsonb),
+    'groups', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'templeId', g.temple_id, 'name', g.name, 'leaderId', g.leader_id)) from congregation_groups g), '[]'::jsonb),
+    'rules', coalesce((select jsonb_agg(jsonb_build_object(
+        'id', v.id, 'templeId', r.temple_id, 'effectiveFrom', v.effective_from, 'mangala', v.mangala_points, 'sb', v.sb_points,
+        'w1', v.pts_before_10, 'w2', v.pts_10_to_18, 'w3', v.pts_18_to_21, 'w4', v.pts_after_21, 'scoreAfter9', v.score_after_21,
+        'chantMax', v.chant_max, 'readMax', v.read_max, 'chantTarget', v.chant_target_rounds, 'readTarget', v.read_target_minutes,
+        'bonusPerRound', v.bonus_per_extra_round, 'bonusMax', v.bonus_max, 'createdBy', coalesce(v.created_by::text, ''), 'createdAt', _ts(v.created_at)))
+      from scoring_rule_versions v join sadhana_scoring_rules r on r.id = v.rule_id), '[]'::jsonb),
+    'entries', coalesce((select jsonb_object_agg(d.devotee_id::text || '|' || d.sadhana_date::text, _entry_json(d.id))
+      from daily_sadhana d where d.sadhana_date >= (select d from today) - 400), '{}'::jsonb),
+    'feedback', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'from', f.from_user, 'to', f.to_user, 'at', _ts(f.created_at), 'text', f.body, 'kind', f.kind) order by f.created_at)
+      from leader_feedback f), '[]'::jsonb),
+    'notifs', coalesce((select jsonb_agg(jsonb_build_object('id', n.id, 'uid', n.user_id, 'at', _ts(n.created_at), 'kind', n.kind, 'text', n.body, 'read', n.read_at is not null, 'link', n.link) order by n.created_at desc)
+      from (select * from notifications order by created_at desc limit 200) n), '[]'::jsonb),
+    'corrections', coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'uid', c.devotee_id, 'date', d.sadhana_date, 'at', _ts(c.created_at), 'reason', c.reason,
+        'proposed', c.proposed, 'status', c.status, 'reviewer', c.reviewer_id, 'reviewedAt', _ts(c.reviewed_at), 'note', c.review_note) order by c.created_at desc)
+      from correction_requests c join daily_sadhana d on d.id = c.sadhana_id), '[]'::jsonb),
+    'audit', coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'at', _ts(a.at), 'actor', coalesce(a.actor_id::text, ''), 'action', a.action,
+        'target', coalesce(a.target, ''), 'outcome', a.outcome, 'detail', coalesce(a.detail #>> '{}', '')) order by a.at desc)
+      from (select * from audit_logs order by at desc limit 400) a), '[]'::jsonb),
+    'hier', coalesce((select jsonb_agg(jsonb_build_object('uid', x.devotee_id, 'from', x.prev_leader, 'to', x.leader_id, 'at', _ts(x.valid_from), 'by', coalesce(x.created_by::text, '')) order by x.valid_from desc)
+      from (select h.*, lag(h.leader_id) over (partition by h.devotee_id order by h.valid_from) as prev_leader,
+                   row_number() over (partition by h.devotee_id order by h.valid_from) as n
+            from devotee_hierarchy h) x where x.n > 1), '[]'::jsonb),
+    'invites', coalesce((select jsonb_agg(jsonb_build_object('id', i.id, 'name', i.full_name, 'email', coalesce(i.email::text, ''), 'mobile', coalesce(i.mobile, ''),
+        'isInitiated', i.is_initiated, 'initiatedName', i.initiated_name, 'deekshaGuru', i.deeksha_guru,
+        'templeId', i.temple_id, 'leaderId', i.leader_id, 'at', _ts(i.created_at), 'by', i.created_by, 'status', i.status,
+        'role', i.role, 'claimed', i.claimed_at is not null) order by i.created_at desc) from invites i), '[]'::jsonb),
+    'grants', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'adminId', g.admin_id, 'uid', g.devotee_id, 'reason', g.reason,
+        'at', _ts(g.created_at), 'until', _ts(g.expires_at), 'approvedBy', g.approved_by)) from support_access_grants g), '[]'::jsonb)
+  );
+$$;
+
+-- ============================================================================
+-- App API: daily Sadhana
+-- ============================================================================
+
+-- Create or update today's (or a back-filled day's) draft. Runs with the caller's rights:
+-- the row-level security policies and the locking triggers decide what is allowed.
+create or replace function save_draft(p_entry jsonb) returns text
+language plpgsql set search_path = public as $$
+declare
+  me uuid := auth.uid();
+  d_date date := (p_entry ->> 'date')::date;
+  sid uuid; st sadhana_status;
+  r jsonb := coalesce(p_entry -> 'r', '[0,0,0,0]'::jsonb);
+begin
+  if me is null then raise exception 'Not signed in'; end if;
+  if (p_entry ->> 'uid') is distinct from me::text then
+    return _deny('sadhana.write', p_entry ->> 'uid', 'Only the devotee can enter their own Sadhana.');
+  end if;
+  select id, status into sid, st from daily_sadhana where devotee_id = me and sadhana_date = d_date;
+  if st = 'submitted' then
+    return _deny('sadhana.write', me::text || '|' || d_date, 'This record is submitted and locked.');
+  end if;
+  if sid is null then
+    insert into daily_sadhana(devotee_id, temple_id, sadhana_date, created_by, updated_by)
+      values (me, my_temple(), d_date, me, me) returning id into sid;
+  end if;
+  update daily_sadhana set
+    wake_time = nullif(p_entry ->> 'wake', '')::time,
+    mangala_arati = (p_entry ->> 'mangala')::boolean,
+    sb_class = (p_entry ->> 'sb')::boolean,
+    bed_time = nullif(p_entry ->> 'bed', '')::time,
+    last_round_time = nullif(p_entry ->> 'lastRound', '')::time
+  where id = sid;
+  insert into chanting_details(sadhana_id, rounds_before_10, rounds_10_to_18, rounds_18_to_21, rounds_after_21)
+    values (sid, greatest(0, coalesce((r ->> 0)::int, 0)), greatest(0, coalesce((r ->> 1)::int, 0)), greatest(0, coalesce((r ->> 2)::int, 0)), greatest(0, coalesce((r ->> 3)::int, 0)))
+    on conflict (sadhana_id) do update set rounds_before_10 = excluded.rounds_before_10, rounds_10_to_18 = excluded.rounds_10_to_18,
+      rounds_18_to_21 = excluded.rounds_18_to_21, rounds_after_21 = excluded.rounds_after_21;
+  delete from reading_hearing_details where sadhana_id = sid;
+  insert into reading_hearing_details(sadhana_id, activity, title, minutes, notes)
+    select sid, lower(a ->> 'type')::activity_type, coalesce(nullif(btrim(a ->> 'name'), ''), initcap(a ->> 'type')),
+           least(1440, greatest(0, coalesce((a ->> 'min')::numeric, 0)))::smallint, nullif(a ->> 'notes', '')
+    from jsonb_array_elements(coalesce(p_entry -> 'acts', '[]'::jsonb)) a;
+  insert into sadhana_reflections(sadhana_id, experience, challenges, reflection, guidance_request, improvement_plan)
+    values (sid, nullif(p_entry #>> '{refl,exp}', ''), nullif(p_entry #>> '{refl,chal}', ''), nullif(p_entry #>> '{refl,refl}', ''),
+            nullif(p_entry #>> '{refl,guide}', ''), nullif(p_entry #>> '{refl,plan}', ''))
+    on conflict (sadhana_id) do update set experience = excluded.experience, challenges = excluded.challenges, reflection = excluded.reflection,
+      guidance_request = excluded.guidance_request, improvement_plan = excluded.improvement_plan;
+  return null;
+end $$;
+
+-- The only way to finalize a record. The score is computed here; clients never send scores.
+create or replace function submit_sadhana(p_date date) returns text
+language plpgsql security definer set search_path = public as $$
+declare d daily_sadhana; s daily_sadhana_scores; guide text; lead uuid;
+begin
+  select * into d from daily_sadhana where devotee_id = auth.uid() and sadhana_date = p_date for update;
+  if not found then raise exception 'No draft for this date'; end if;
+  if d.status = 'submitted' then
+    return _deny('sadhana.submit', d.id::text, 'A final submission already exists for this date.', d.temple_id);
+  end if;
+  if d.wake_time is null or d.mangala_arati is null or d.sb_class is null then raise exception 'Wake-up time, Mangala Arati and SB class are required'; end if;
+  s := compute_score(d.id, rule_version_for(d.temple_id, d.sadhana_date));
+  if s.rule_version_id is null then raise exception 'Your temple has no scoring rules for this date yet. Please ask your temple president.'; end if;
+  insert into daily_sadhana_scores select s.*;
+  update daily_sadhana set status = 'submitted', submitted_at = now(), submitted_by = auth.uid() where id = d.id;
+  insert into audit_logs(actor_id, temple_id, action, target, detail)
+    values (auth.uid(), d.temple_id, 'sadhana.submit', auth.uid()::text || '|' || p_date,
+            to_jsonb(format('Submitted with standard score %s (+%s additional)', s.standard_total, s.additional_score)));
+  perform _notify(auth.uid(), 'submitted', format('Sadhana for %s submitted. Score %s/100.', p_date, s.standard_total), 'calendar');
+  select guidance_request into guide from sadhana_reflections where sadhana_id = d.id;
+  lead := _leader_of(auth.uid());
+  if nullif(guide, '') is not null and lead is not null then
+    perform _notify(lead, 'guidance-request', format('%s asked for guidance (%s).', _name(auth.uid()), p_date), 'guidance');
+  end if;
+  return null;
+end $$;
+
+create or replace function request_correction(p_date date, p_reason text, p_proposed jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare d daily_sadhana; lead uuid;
+begin
+  select * into d from daily_sadhana where devotee_id = auth.uid() and sadhana_date = p_date;
+  if not found or d.status <> 'submitted' then raise exception 'Only submitted records need a correction request.'; end if;
+  if exists (select 1 from correction_requests where sadhana_id = d.id and status = 'pending') then
+    raise exception 'A correction request for this date is already pending.';
+  end if;
+  if length(btrim(coalesce(p_reason, ''))) < 3 then raise exception 'Please give a reason for the correction.'; end if;
+  insert into correction_requests(sadhana_id, devotee_id, reason, proposed) values (d.id, auth.uid(), p_reason, coalesce(p_proposed, '{}'::jsonb));
+  lead := _leader_of(auth.uid());
+  if lead is not null then
+    perform _notify(lead, 'correction', format('%s requested a correction for %s.', _name(auth.uid()), p_date), 'corrections');
+  end if;
+  perform _audit('correction.request', auth.uid()::text || '|' || p_date, p_reason, d.temple_id);
+end $$;
+
+-- Approve or reject a correction. Approval keeps the old version and rescores with the ORIGINAL rule version.
+create or replace function review_correction(p_request uuid, p_approve boolean, p_note text default null) returns text
+language plpgsql security definer set search_path = public as $$
+declare c correction_requests; d daily_sadhana; old_rule uuid; s daily_sadhana_scores; pr jsonb;
+begin
+  select * into c from correction_requests where id = p_request and status = 'pending' for update;
+  if not found then raise exception 'Request not found or already reviewed'; end if;
+  select * into d from daily_sadhana where id = c.sadhana_id for update;
+  if auth.uid() = d.devotee_id or not (coalesce(_leader_of(d.devotee_id) = auth.uid(), false) or has_role('temple_president', d.temple_id)) then
+    return _deny('correction.review', p_request::text, 'Only the reporting leader or temple president can review this request.', d.temple_id);
+  end if;
+  if p_approve then
+    pr := c.proposed;
+    insert into daily_sadhana_versions(sadhana_id, version, snapshot, replaced_by, reason)
+      values (d.id, d.version, _entry_json(d.id, false) - 'history', auth.uid(), c.reason);
+    select rule_version_id into old_rule from daily_sadhana_scores where sadhana_id = d.id and version = d.version;
+    perform set_config('sadhana.correction', 'on', true);
+    update daily_sadhana set
+      mangala_arati   = case when pr ? 'mangala' then (pr ->> 'mangala')::boolean else mangala_arati end,
+      sb_class        = case when pr ? 'sb' then (pr ->> 'sb')::boolean else sb_class end,
+      wake_time       = case when pr ? 'wake' then nullif(pr ->> 'wake', '')::time else wake_time end,
+      bed_time        = case when pr ? 'bed' then nullif(pr ->> 'bed', '')::time else bed_time end,
+      last_round_time = case when pr ? 'lastRound' then nullif(pr ->> 'lastRound', '')::time else last_round_time end,
+      version         = version + 1
+    where id = d.id;
+    if pr ? 'r' then
+      update chanting_details set rounds_before_10 = (pr -> 'r' ->> 0)::int, rounds_10_to_18 = (pr -> 'r' ->> 1)::int,
+             rounds_18_to_21 = (pr -> 'r' ->> 2)::int, rounds_after_21 = (pr -> 'r' ->> 3)::int where sadhana_id = d.id;
+    end if;
+    if pr ? 'acts' then
+      delete from reading_hearing_details where sadhana_id = d.id;
+      insert into reading_hearing_details(sadhana_id, activity, title, minutes, notes)
+        select d.id, lower(a ->> 'type')::activity_type, coalesce(nullif(btrim(a ->> 'name'), ''), initcap(a ->> 'type')),
+               least(1440, greatest(0, coalesce((a ->> 'min')::numeric, 0)))::smallint, nullif(a ->> 'notes', '')
+        from jsonb_array_elements(pr -> 'acts') a;
+    end if;
+    perform set_config('sadhana.correction', 'off', true);
+    s := compute_score(d.id, old_rule);
+    insert into daily_sadhana_scores select s.*;
+  end if;
+  update correction_requests set status = case when p_approve then 'approved'::correction_state else 'rejected'::correction_state end,
+         reviewer_id = auth.uid(), reviewed_at = now(), review_note = p_note where id = c.id;
+  perform _notify(d.devotee_id, 'correction', format('Your correction request for %s was %s.', d.sadhana_date, case when p_approve then 'approved' else 'not approved' end), 'calendar');
+  perform _audit(case when p_approve then 'correction.approve' else 'correction.reject' end, d.devotee_id::text || '|' || d.sadhana_date,
+                 coalesce(nullif(p_note, ''), case when p_approve then 'Approved; original preserved as previous version' else 'Rejected' end), d.temple_id);
+  return null;
+end $$;
+
+-- ============================================================================
+-- App API: guidance, notifications, profile
+-- ============================================================================
+create or replace function send_feedback(p_to uuid, p_text text, p_kind feedback_kind) returns text
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); ok boolean;
+begin
+  if length(btrim(coalesce(p_text, ''))) = 0 then raise exception 'Please write a message.'; end if;
+  ok := coalesce(p_to <> me and can_view_devotee(p_to), false) or coalesce(p_to = _leader_of(me), false);
+  if not ok then return _deny('guidance.send', p_to::text, 'You can only message people in your reporting line.'); end if;
+  insert into leader_feedback(from_user, to_user, kind, body) values (me, p_to, p_kind, p_text);
+  perform _notify(p_to, case when p_kind = 'question' then 'guidance-request' else 'guidance' end,
+                  case when p_kind = 'question' then format('%s sent you a question.', _name(me)) else format('New %s from %s.', p_kind, _name(me)) end, 'guidance');
+  perform _audit('guidance.send', p_to::text, p_kind::text);
+  return null;
+end $$;
+
+create or replace function mark_notifications_read(p_id uuid default null) returns void
+language sql set search_path = public as $$
+  update notifications set read_at = now() where user_id = auth.uid() and read_at is null and (p_id is null or id = p_id);
+$$;
+
+create or replace function update_targets(p_rounds int, p_read_minutes int) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into sadhana_targets(devotee_id, rounds, read_minutes, valid_from, created_by)
+    values (auth.uid(), p_rounds, p_read_minutes, (now() at time zone 'Asia/Kolkata')::date, auth.uid())
+    on conflict (devotee_id, valid_from) do update set rounds = excluded.rounds, read_minutes = excluded.read_minutes;
+  perform _audit('profile.update', auth.uid()::text, format('Targets: %s rounds, %s min', p_rounds, p_read_minutes));
+end $$;
+
+create or replace function update_prefs(p_prefs jsonb) returns void
+language sql security definer set search_path = public as $$
+  update devotee_profiles set
+    reminder_time   = case when p_prefs ? 'reminder' then nullif(p_prefs ->> 'reminder', '')::time else reminder_time end,
+    weekly_summary  = case when p_prefs ? 'weekly' then (p_prefs ->> 'weekly')::boolean else weekly_summary end,
+    monthly_summary = case when p_prefs ? 'monthly' then (p_prefs ->> 'monthly')::boolean else monthly_summary end,
+    preferred_lang  = case when p_prefs ? 'lang' then p_prefs ->> 'lang' else preferred_lang end
+  where user_id = auth.uid();
+$$;
+
+create or replace function log_event(p_action text, p_target text, p_detail text) returns void
+language sql security definer set search_path = public as $$
+  select _audit(left(p_action, 80), left(p_target, 200), left(p_detail, 1000));
+$$;
+
+-- ============================================================================
+-- App API: people and hierarchy
+-- ============================================================================
+create or replace function create_invite(p_invite jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); lead uuid := (p_invite ->> 'leaderId')::uuid; t uuid; pres boolean; init boolean := coalesce((p_invite ->> 'isInitiated')::boolean, false);
+begin
+  t := _temple_of(lead);
+  if t is null then raise exception 'Choose a reporting leader in a temple.'; end if;
+  pres := has_role('temple_president', t);
+  if not (pres or lead = me or coalesce(can_view_devotee(lead) and t = my_temple(), false)) then
+    return _deny('invite.create', coalesce(p_invite ->> 'email', p_invite ->> 'mobile'), 'You can only invite into your own hierarchy.');
+  end if;
+  insert into invites(temple_id, leader_id, role, full_name, email, mobile, is_initiated, initiated_name, deeksha_guru, status, created_by, reviewed_by, reviewed_at)
+    values (t, lead, 'devotee', btrim(p_invite ->> 'name'), nullif(lower(btrim(p_invite ->> 'email')), ''), nullif(btrim(p_invite ->> 'mobile'), ''),
+            init, case when init then nullif(btrim(p_invite ->> 'initiatedName'), '') end, case when init then nullif(btrim(p_invite ->> 'deekshaGuru'), '') end,
+            case when pres then 'approved' else 'pending' end, me, case when pres then me end, case when pres then now() end);
+  perform _audit('invite.create', coalesce(p_invite ->> 'email', p_invite ->> 'mobile'), format('Invite for %s', p_invite ->> 'name'), t);
+  return null;
+exception
+  when unique_violation then raise exception 'There is already an open invitation for that email.';
+  when check_violation then raise exception 'Please give an email or mobile number, and for an initiated devotee both the initiated name and Guru Maharaj.';
+end $$;
+
+create or replace function review_invite(p_id uuid, p_approve boolean) returns text
+language plpgsql security definer set search_path = public as $$
+declare inv invites;
+begin
+  select * into inv from invites where id = p_id for update;
+  if not found or inv.status <> 'pending' then raise exception 'This invitation was already reviewed.'; end if;
+  if not _is_temple_admin(inv.temple_id) then
+    return _deny('invite.review', p_id::text, 'Only the temple president or a platform administrator can do this.', inv.temple_id);
+  end if;
+  update invites set status = case when p_approve then 'approved' else 'declined' end, reviewed_by = auth.uid(), reviewed_at = now() where id = p_id;
+  perform _audit(case when p_approve then 'invite.approve' else 'invite.decline' end, coalesce(inv.email::text, inv.mobile), inv.full_name, inv.temple_id);
+  return null;
+end $$;
+
+create or replace function reassign_leader(p_devotee uuid, p_leader uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare t uuid := _temple_of(p_devotee); lt uuid := _temple_of(p_leader); cur uuid;
+begin
+  if not _is_temple_admin(t) then
+    return _deny('hierarchy.reassign', p_devotee::text, 'Only the temple president or a platform administrator can do this.', t);
+  end if;
+  if p_leader = p_devotee or reports_to(p_leader, p_devotee) then
+    raise exception 'Circular reporting: % already reports (directly or indirectly) to %.', _name(p_leader), _name(p_devotee);
+  end if;
+  if lt is distinct from t then raise exception 'Cross-temple reporting is not allowed without explicit authorization.'; end if;
+  cur := _leader_of(p_devotee);
+  if cur is not distinct from p_leader then return null; end if;
+  update devotee_hierarchy set valid_to = now() where devotee_id = p_devotee and valid_to is null;
+  insert into devotee_hierarchy(devotee_id, leader_id, temple_id, created_by) values (p_devotee, p_leader, t, auth.uid());
+  update devotee_profiles set group_id = coalesce((select group_id from devotee_profiles where user_id = p_leader), group_id) where user_id = p_devotee;
+  if not exists (select 1 from user_roles where user_id = p_leader and role in ('leader', 'senior_leader', 'temple_president')) then
+    insert into user_roles(user_id, role, temple_id, granted_by) values (p_leader, 'leader', t, auth.uid());
+  end if;
+  perform _notify(p_leader, 'assignment', format('%s now reports to you.', _name(p_devotee)), 'congregation');
+  perform _audit('hierarchy.reassign', p_devotee::text, format('New leader: %s', _name(p_leader)), t);
+  return null;
+end $$;
+
+create or replace function set_user_active(p_user uuid, p_active boolean) returns text
+language plpgsql security definer set search_path = public as $$
+declare t uuid := _temple_of(p_user);
+begin
+  if not _is_temple_admin(t) or p_user = auth.uid() then
+    return _deny('user.activate', p_user::text, 'Only the temple president or a platform administrator can do this.', t);
+  end if;
+  update users set is_active = p_active where id = p_user;
+  perform _audit(case when p_active then 'user.activate' else 'user.deactivate' end, p_user::text, _name(p_user), t);
+  return null;
+end $$;
+
+-- ============================================================================
+-- App API: temples and scoring rules
+-- ============================================================================
+create or replace function add_rule_version(p_rule jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare t uuid := (p_rule ->> 'templeId')::uuid; rid uuid; eff date := (p_rule ->> 'effectiveFrom')::date;
+begin
+  if not _is_temple_admin(t) then
+    return _deny('scoring_rule.create', t::text, 'Only the temple president or a platform administrator can do this.', t);
+  end if;
+  select id into rid from sadhana_scoring_rules where temple_id = t;
+  if rid is null then insert into sadhana_scoring_rules(temple_id, created_by) values (t, auth.uid()) returning id into rid; end if;
+  if exists (select 1 from scoring_rule_versions where rule_id = rid and effective_from = eff) then
+    raise exception 'A rule version already starts on %. Choose another date.', eff;
+  end if;
+  insert into scoring_rule_versions(rule_id, effective_from, mangala_points, sb_points, pts_before_10, pts_10_to_18, pts_18_to_21, pts_after_21,
+      score_after_21, chant_max, read_max, chant_target_rounds, read_target_minutes, bonus_per_extra_round, bonus_max, created_by)
+    values (rid, eff, (p_rule ->> 'mangala')::numeric, (p_rule ->> 'sb')::numeric, (p_rule ->> 'w1')::numeric, (p_rule ->> 'w2')::numeric,
+      (p_rule ->> 'w3')::numeric, (p_rule ->> 'w4')::numeric, (p_rule ->> 'scoreAfter9')::boolean, (p_rule ->> 'chantMax')::numeric,
+      (p_rule ->> 'readMax')::numeric, (p_rule ->> 'chantTarget')::int, (p_rule ->> 'readTarget')::int, (p_rule ->> 'bonusPerRound')::numeric,
+      (p_rule ->> 'bonusMax')::numeric, auth.uid());
+  perform _audit('scoring_rule.create', t::text, format('Effective %s', eff), t);
+  return null;
+exception
+  when check_violation then raise exception 'Activity maximums must add up to 100.';
+end $$;
+
+create or replace function update_temple(p_id uuid, p_patch jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not _is_temple_admin(p_id) then
+    return _deny('temple.update', p_id::text, 'Only the temple president or a platform administrator can do this.', p_id);
+  end if;
+  if p_patch ? 'active' and not has_role('platform_admin') then raise exception 'Only a platform administrator can activate or deactivate a temple.'; end if;
+  update temples set
+    name            = coalesce(nullif(btrim(p_patch ->> 'name'), ''), name),
+    city            = case when p_patch ? 'city' then p_patch ->> 'city' else city end,
+    backfill_days   = coalesce((p_patch ->> 'backfillDays')::smallint, backfill_days),
+    green_threshold = coalesce((p_patch ->> 'green')::numeric, green_threshold),
+    amber_threshold = coalesce((p_patch ->> 'amber')::numeric, amber_threshold),
+    reminder_time   = coalesce(nullif(p_patch ->> 'reminder', '')::time, reminder_time),
+    is_active       = coalesce((p_patch ->> 'active')::boolean, is_active)
+  where id = p_id;
+  perform _audit('temple.update', p_id::text, (select string_agg(k, ', ') from jsonb_object_keys(p_patch) k), p_id);
+  return null;
+end $$;
+
+-- Platform administrators create a temple with default scoring rules and invite its president.
+create or replace function create_temple(p_name text, p_city text, p_president_name text, p_email text) returns text
+language plpgsql security definer set search_path = public as $$
+declare t uuid; rid uuid;
+begin
+  if not has_role('platform_admin') then
+    return _deny('temple.create', p_name, 'Only platform administrators can create temples.');
+  end if;
+  if nullif(btrim(p_email), '') is null then raise exception 'Please give the president''s email so they can sign in.'; end if;
+  insert into temples(name, city, created_by) values (btrim(p_name), nullif(btrim(p_city), ''), auth.uid()) returning id into t;
+  insert into sadhana_scoring_rules(temple_id, created_by) values (t, auth.uid()) returning id into rid;
+  insert into scoring_rule_versions(rule_id, effective_from, created_by) values (rid, (now() at time zone 'Asia/Kolkata')::date, auth.uid());
+  insert into invites(temple_id, leader_id, role, full_name, email, status, created_by, reviewed_by, reviewed_at)
+    values (t, null, 'temple_president', btrim(p_president_name), lower(btrim(p_email)), 'approved', auth.uid(), auth.uid(), now());
+  perform _audit('temple.create', t::text, format('%s; president %s', p_name, p_president_name), t);
+  return null;
+exception
+  when unique_violation then raise exception 'There is already an open invitation for that email.';
+end $$;
+
+-- The first platform administrator. Run once from the SQL editor (see docs/SUPABASE_SETUP.md).
+create or replace function bootstrap_admin(p_name text, p_email text) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if exists (select 1 from user_roles where role = 'platform_admin') or exists (select 1 from invites where role = 'platform_admin' and status = 'approved') then
+    raise exception 'A platform administrator already exists.';
+  end if;
+  insert into invites(temple_id, role, full_name, email, status, reviewed_at) values (null, 'platform_admin', btrim(p_name), lower(btrim(p_email)), 'approved', now());
+  return format('Done. %s can now sign in to SadhanaSetu with %s.', p_name, lower(btrim(p_email)));
+end $$;
+
+-- ============================================================================
+-- Privileges: the app (role "authenticated") may call only the App API functions.
+-- ============================================================================
+revoke all on all tables in schema public from anon;
+revoke all on all sequences in schema public from anon;
+revoke execute on all functions in schema public from public, anon, authenticated;
+grant execute on function
+  claim_invite(), app_snapshot(), save_draft(jsonb), submit_sadhana(date), request_correction(date, text, jsonb),
+  review_correction(uuid, boolean, text), send_feedback(uuid, text, feedback_kind), mark_notifications_read(uuid),
+  update_targets(int, int), update_prefs(jsonb), log_event(text, text, text), create_invite(jsonb), review_invite(uuid, boolean),
+  reassign_leader(uuid, uuid), set_user_active(uuid, boolean), add_rule_version(jsonb), update_temple(uuid, jsonb),
+  create_temple(text, text, text, text)
+  to authenticated;
+-- Policies and invoker functions call these helpers, so signed-in users need to execute them.
+grant execute on function has_role(role_code, uuid), my_temple(), reports_to(uuid, uuid), can_view_devotee(uuid), can_view_reflection(uuid),
+  _entry_json(uuid, boolean), _hm(time), _ts(timestamptz), _deny(text, text, text, uuid) to authenticated;
+
+commit;
+
+-- Ask the Supabase API to pick up the new functions straight away.
+notify pgrst, 'reload schema';

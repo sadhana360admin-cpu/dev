@@ -106,7 +106,7 @@ export interface Audit { id: string; at: string; actor: string; action: string; 
 export interface HierChange { uid: string; from: string | null; to: string | null; at: string; by: string }
 /** Details collected when a devotee is added. Initiated devotees also give their initiated name and Guru Maharaj (Deeksha Guru). */
 export interface DevoteeDetails { name: string; email: string; mobile: string; isInitiated: boolean; initiatedName?: string; deekshaGuru?: string }
-export interface Invite extends DevoteeDetails { id: string; templeId: string; leaderId: string; at: string; by: string; status: 'pending' | 'approved' | 'declined' }
+export interface Invite extends DevoteeDetails { id: string; templeId: string; leaderId: string; at: string; by: string; status: 'pending' | 'approved' | 'declined'; /** live mode: the person has signed in and has an account */ claimed?: boolean }
 export interface SupportGrant { id: string; adminId: string; uid: string; reason: string; at: string; until: string; approvedBy: string }
 
 export interface DB {
