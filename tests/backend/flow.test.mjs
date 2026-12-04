@@ -208,3 +208,19 @@ test('profile, notifications and scoring rules', async () => {
   assert.match(await pres.call('set_user_active', { p_user: ids.pres, p_active: false }), /Only/);
   assert.equal(await pres.call('set_user_active', { p_user: ids.d2, p_active: false }), null);
 });
+
+test('choosing anyone as reporting leader makes them a leader, and leaders can invite', async () => {
+  assert.equal(await pres.call('create_invite', { p_invite: { name: 'New Leader', email: 'nl@test.org', isInitiated: false, leaderId: ids.pres } }), null);
+  const nl = await signIn('nl@test.org');
+  assert.equal(await nl.claim(), 'ok');
+  ids.nl = (await nl.snap()).me;
+  assert.equal((await pres.snap()).users.find(u => u.id === ids.nl).role, 'devotee');
+  assert.equal(await pres.call('create_invite', { p_invite: { name: 'Newcomer', email: 'nc@test.org', isInitiated: false, leaderId: ids.nl } }), null);
+  const nc = await signIn('nc@test.org');
+  assert.equal(await nc.claim(), 'ok');
+  assert.equal((await pres.snap()).users.find(u => u.id === ids.nl).role, 'leader', 'the new reporting leader is now a leader');
+  assert.ok((await nl.snap()).users.some(u => u.name === 'Newcomer'), 'the new leader sees their devotee');
+  assert.equal(await nl.call('create_invite', { p_invite: { name: 'Third', email: 'n3@test.org', isInitiated: false, leaderId: ids.nl } }), null);
+  assert.equal((await nl.snap()).invites.find(i => i.email === 'n3@test.org').status, 'pending');
+  assert.ok((await pres.snap()).notifs.some(n => /New Leader invited Third/.test(n.body || n.text || '')), 'the president is asked to review it');
+});

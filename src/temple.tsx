@@ -173,12 +173,14 @@ export function HierarchyPage() {
 // ---------- devotee management ----------
 export function InviteModal({ onClose }: { onClose: () => void }) {
   const { me, toast } = useApp();
-  const leaders = me.role === 'president' ? [me, ...api.visibleDevotees(me.id)].filter(u => u.role !== 'devotee' || api.children(u.id).length) : [me];
+  // Anyone in the president's temple, or in a leader's own reporting line, can be chosen. Choosing
+  // someone with nobody under them yet makes them a leader once the invited devotee joins.
+  const leaders = [me, ...api.visibleDevotees(me.id).filter(u => u.active).sort((a, b) => api.fullName(a).localeCompare(api.fullName(b)))];
   const [f, setF] = useState({ name: '', email: '', mobile: '', isInitiated: false, initiatedName: '', deekshaGuru: '', leaderId: leaders[0]?.id || me.id });
   const initOk = !f.isInitiated || (f.initiatedName.trim() && f.deekshaGuru.trim());
   return (
     <Modal title="Invite a devotee" onClose={onClose}>
-      <p className="small">{me.role === 'president' ? 'Invitations you send are approved immediately.' : 'Your temple president approves the invitation before the account is created.'}</p>
+      <p className="small">{me.role === 'president' ? 'Invitations you send are approved immediately. To make someone a leader, choose them as the reporting leader.' : 'Your temple president approves the invitation before the account is created.'}</p>
       <div className="grid2">
         <div className="field"><label htmlFor="inv-name">Original (legal) name</label><input id="inv-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></div>
         <div className="field"><label htmlFor="inv-email">Email</label><input id="inv-email" type="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></div>

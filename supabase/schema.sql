@@ -793,6 +793,10 @@ begin
       update temples set president_id = me where id = inv.temple_id;
     end if;
     if inv.leader_id is not null then
+      -- Whoever the newcomer reports to becomes a leader, as when a president moves someone under them.
+      if not exists (select 1 from user_roles where user_id = inv.leader_id and role in ('leader', 'senior_leader', 'temple_president')) then
+        insert into user_roles(user_id, role, temple_id, granted_by) values (inv.leader_id, 'leader', inv.temple_id, inv.created_by);
+      end if;
       perform _notify(inv.leader_id, 'assignment', format('%s joined and reports to you.', inv.full_name), 'congregation');
     end if;
   end if;
@@ -1072,6 +1076,10 @@ begin
     values (t, lead, 'devotee', btrim(p_invite ->> 'name'), nullif(lower(btrim(p_invite ->> 'email')), ''), nullif(btrim(p_invite ->> 'mobile'), ''),
             init, case when init then nullif(btrim(p_invite ->> 'initiatedName'), '') end, case when init then nullif(btrim(p_invite ->> 'deekshaGuru'), '') end,
             case when pres then 'approved' else 'pending' end, me, case when pres then me end, case when pres then now() end);
+  if not pres then
+    perform _notify(president_id, 'assignment', format('%s invited %s. Please review it under Devotee management.', _name(me), btrim(p_invite ->> 'name')), 'people')
+      from temples where id = t and president_id is not null;
+  end if;
   perform _audit('invite.create', coalesce(p_invite ->> 'email', p_invite ->> 'mobile'), format('Invite for %s', p_invite ->> 'name'), t);
   return null;
 exception
