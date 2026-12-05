@@ -568,3 +568,15 @@ details summary { cursor: pointer; font-weight: 600; color: var(--saffron-ink); 
 .btn.danger { color: var(--red); }
 .home-ann { display: flex; flex-direction: column; gap: 10px; }
 .home-ann .ann { box-shadow: none; padding: 12px 14px; }
+
+/* Self sign-up: waiting for approval, and profile completion */
+.nav-i.locked, .nav-i:disabled { opacity: .45; cursor: not-allowed; }
+.nav-i.locked:hover { background: none; }
+.nav-lock { margin-left: auto; font-size: .75rem; }
+.bottomnav button:disabled, .icon-btn:disabled { opacity: .4; cursor: not-allowed; }
+.pending-banner { display: flex; flex-direction: column; gap: 4px; margin: 16px auto 0; max-width: 760px; padding: 12px 16px; border-radius: var(--r);
+  background: var(--amber-soft); border: 1px solid var(--amber); color: var(--ink); font-size: .92rem; }
+.signup-req { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.signup-req:last-child { border-bottom: 0; }
+.completion { display: flex; align-items: center; gap: 12px; }
+.completion .meter-track { flex: 1; margin: 0; }

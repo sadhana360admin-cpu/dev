@@ -27,6 +27,17 @@ export interface User {
   archetype: string;
   hue: number;
   prefs: { reminder: string; weekly: boolean; monthly: boolean; lang: 'en' | 'te' | 'hi' };
+  /** Self sign-ups are 'pending' (no temple, leader or role yet) until the temple president approves. Missing means approved. */
+  approval?: 'pending' | 'approved' | 'rejected';
+  /** The temple a pending sign-up asked to join. */
+  requestedTempleId?: string | null;
+  /** False until a self-registered devotee has said whether they are initiated. Missing means answered. */
+  initiationAnswered?: boolean;
+  gender?: 'male' | 'female' | null;
+  birthDate?: string | null;
+  /** Area or locality where they live. */
+  locality?: string | null;
+  occupation?: string | null;
 }
 
 export interface RuleVersion {
@@ -109,6 +120,8 @@ export interface HierChange { uid: string; from: string | null; to: string | nul
 /** Details collected when a devotee is added. Initiated devotees also give their initiated name and Guru Maharaj (Deeksha Guru). */
 export interface DevoteeDetails { name: string; email: string; mobile: string; isInitiated: boolean; initiatedName?: string; deekshaGuru?: string }
 export interface Invite extends DevoteeDetails { id: string; templeId: string; leaderId: string; at: string; by: string; status: 'pending' | 'approved' | 'declined'; /** live mode: the person has signed in and has an account */ claimed?: boolean }
+/** A devotee who signed themselves up and is waiting for the temple president's approval. */
+export interface SignupRequest { id: string; name: string; mobile: string; templeId: string; at: string }
 export interface SupportGrant { id: string; adminId: string; uid: string; reason: string; at: string; until: string; approvedBy: string }
 
 export interface DB {
@@ -127,6 +140,8 @@ export interface DB {
   invites: Invite[];
   grants: SupportGrant[];
   announcements: Announcement[];
+  /** Sign-up requests the viewer may review (temple president or platform administrator). */
+  signups?: SignupRequest[];
 }
 
 // ---------- date helpers (all dates are YYYY-MM-DD in the temple time zone) ----------

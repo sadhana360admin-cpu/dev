@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Entry, User, addDays, dayRange, fmtDay, fmtMonth, fmtStamp, fmtTime, monthEnd, monthStart, prevMonth, sum, avg, ROLE_LABEL, fmtDate, ekey } from './core';
 import * as api from './api';
 import { DEMO } from './seed';
@@ -192,22 +192,43 @@ export function NotificationsPage() {
 }
 
 // ---------- profile ----------
+const GENDER: Record<string, string> = { male: 'Male', female: 'Female' };
 export function ProfilePage({ onLogout }: { onLogout: () => void }) {
-  const { me, toast, rev } = useApp();
+  const { me, toast, rev, params } = useApp();
   const [t, setT] = useState(me.targets);
+  const [editing, setEditing] = useState(params.edit === '1');
+  const pending = api.isPending(me);
   const temple = api.templeById(me.templeId);
+  const asked = api.templeById(me.requestedTempleId);
   const leader = api.userById(me.leaderId);
+  const done = api.profileCompletion(me);
+  const answered = me.initiationAnswered !== false;
   const rows: [string, React.ReactNode][] = [
-    ['Devotee ID', me.devoteeId], ['Original (legal) name', me.name], ['Initiated devotee', me.isInitiated ? 'Yes' : 'No'],
-    ...(me.isInitiated ? [['Initiated name', me.initiatedName || '—'], ['Guru Maharaj (Deeksha Guru)', me.deekshaGuru || '—']] as [string, React.ReactNode][] : []), ['Email', me.email], ['Mobile', me.mobile || '—'],
-    ['Temple', temple?.name || 'Platform'], ['Reporting leader', leader ? api.fullName(leader) : '—'], ['Role', ROLE_LABEL[me.role]],
-    ['Congregation group', api.groupById(me.groupId)?.name || '—'], ['Date of joining', fmtDate(me.joined, true)], ['Tracking since', fmtDate(me.startDate, true)], ['Status', me.active ? 'Active' : 'Inactive'],
+    ['Devotee ID', me.devoteeId], ['Original (legal) name', me.name], ['Initiated devotee', answered ? (me.isInitiated ? 'Yes' : 'No') : '—'],
+    ...(me.isInitiated ? [['Initiated name', me.initiatedName || '—'], ['Guru Maharaj (Deeksha Guru)', me.deekshaGuru || '—']] as [string, React.ReactNode][] : []),
+    ['Gender', me.gender ? GENDER[me.gender] : '—'], ['Date of birth', me.birthDate ? fmtDate(me.birthDate, true) : '—'], ['Area or locality', me.locality || '—'], ['Occupation', me.occupation || '—'],
+    ['Email', me.email || '—'], ['Mobile', me.mobile || '—'],
+    ...(pending ? [['Temple', `${asked?.name || '—'} (waiting for approval)`]] as [string, React.ReactNode][] : [
+      ['Temple', temple?.name || 'Platform'], ['Reporting leader', leader ? api.fullName(leader) : '—'], ['Role', ROLE_LABEL[me.role]],
+      ['Congregation group', api.groupById(me.groupId)?.name || '—'], ['Date of joining', fmtDate(me.joined, true)], ['Tracking since', fmtDate(me.startDate, true)], ['Status', me.active ? 'Active' : 'Inactive'],
+    ] as [string, React.ReactNode][]),
   ];
   return (
     <div className="page narrow">
-      <div className="dev-head"><Avatar u={me} size={64} /><div><div className="eyebrow">My profile</div><h1>{api.fullName(me)}</h1><p className="sub">{ROLE_LABEL[me.role]}{temple ? ' · ' + temple.name : ''}</p></div></div>
-      <Card title="Details"><dl className="details">{rows.map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>)}</dl></Card>
+      <div className="dev-head"><Avatar u={me} size={64} /><div><div className="eyebrow">My profile</div><h1>{api.fullName(me)}</h1><p className="sub">{pending ? 'Waiting for approval' : ROLE_LABEL[me.role]}{temple ? ' · ' + temple.name : asked ? ' · ' + asked.name : ''}</p></div></div>
       {me.role !== 'admin' && (
+        <Card title="Profile completion" sub={done.pct < 100 ? `Still to fill in: ${done.missing.join(', ')}.` : 'Thank you, your profile is complete.'}>
+          <div className="completion">
+            <div className="meter-track" role="progressbar" aria-valuenow={done.pct} aria-valuemin={0} aria-valuemax={100} aria-label="Profile completion"><div className="meter-fill" style={{ width: done.pct + '%', background: done.pct >= 75 ? 'var(--green)' : 'var(--saffron)' }} /></div>
+            <b id="profile-done">{done.pct}%</b>
+            {!editing && done.pct < 100 && <button className="btn primary sm" onClick={() => setEditing(true)}>Complete now</button>}
+          </div>
+        </Card>
+      )}
+      {editing
+        ? <ProfileEditor me={me} onDone={(saved) => { setEditing(false); if (saved) toast('Profile saved'); }} />
+        : <Card title="Details" actions={<button className="btn ghost sm" id="profile-edit" onClick={() => setEditing(true)}>Edit my details</button>}><dl className="details">{rows.map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd>{v}</dd></React.Fragment>)}</dl></Card>}
+      {me.role !== 'admin' && !pending && (
         <Card title="Personal targets" sub="Used for your target achievement and insights. Scoring follows your temple's rules.">
           <div className="grid2">
             <div className="field"><label htmlFor="pt-r">Chanting rounds a day</label><input id="pt-r" type="number" min={1} max={64} value={t.rounds} onChange={e => setT({ ...t, rounds: Number(e.target.value) })} /></div>
@@ -234,6 +255,52 @@ export function ProfilePage({ onLogout }: { onLogout: () => void }) {
       <div className="row end"><button className="btn" onClick={onLogout}>Sign out</button></div>
       {void rev}
     </div>
+  );
+}
+
+/** The devotee edits their own details. */
+function ProfileEditor({ me, onDone }: { me: User; onDone: (saved: boolean) => void }) {
+  const [f, setF] = useState<api.ProfileInput>({
+    name: me.name, isInitiated: me.initiationAnswered === false ? null : me.isInitiated, initiatedName: me.initiatedName || '', deekshaGuru: me.deekshaGuru || '',
+    gender: me.gender || '', birthDate: me.birthDate || '', locality: me.locality || '', occupation: me.occupation || '',
+  });
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLFormElement>(null);
+  useEffect(() => { ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); ref.current?.querySelector('input')?.focus(); }, []);
+  const set = <K extends keyof api.ProfileInput>(k: K, v: api.ProfileInput[K]) => setF(x => ({ ...x, [k]: v }));
+  const save = async (ev: React.FormEvent) => {
+    ev.preventDefault(); setErr('');
+    setBusy(true);
+    const m = await api.updateMyProfile(me.id, f);
+    setBusy(false);
+    if (m) { setErr(m); return; }
+    onDone(true);
+  };
+  return (
+    <form ref={ref} onSubmit={save}>
+      <Card title="Edit my details">
+        <div className="field"><label htmlFor="pe-name">Original (legal) name</label><input id="pe-name" value={f.name} onChange={e => set('name', e.target.value)} autoComplete="name" /></div>
+        <div className="field"><span className="lbl" id="pe-init-l">Are you initiated?</span>
+          <Seg label="Are you initiated?" value={f.isInitiated === null ? '' : f.isInitiated ? 'yes' : 'no'} onChange={v => set('isInitiated', v === 'yes')} options={[{ v: 'yes', l: 'Yes, initiated' }, { v: 'no', l: 'Not initiated' }]} /></div>
+        {f.isInitiated && (
+          <div className="grid2">
+            <div className="field"><label htmlFor="pe-iname">Initiated name</label><input id="pe-iname" value={f.initiatedName} onChange={e => set('initiatedName', e.target.value)} placeholder="e.g. Govinda Dasa" /></div>
+            <div className="field"><label htmlFor="pe-guru">Guru Maharaj (Deeksha Guru)</label><input id="pe-guru" value={f.deekshaGuru} onChange={e => set('deekshaGuru', e.target.value)} /></div>
+          </div>
+        )}
+        <div className="grid2">
+          <div className="field"><label htmlFor="pe-gender">Gender</label>
+            <select id="pe-gender" value={f.gender} onChange={e => set('gender', e.target.value as api.ProfileInput['gender'])}><option value="">Choose</option><option value="male">Male</option><option value="female">Female</option></select></div>
+          <div className="field"><label htmlFor="pe-dob">Date of birth</label><input id="pe-dob" type="date" value={f.birthDate} max={addDays(new Date().toISOString().slice(0, 10), -365 * 5)} onChange={e => set('birthDate', e.target.value)} /></div>
+          <div className="field"><label htmlFor="pe-area">Area or locality</label><input id="pe-area" value={f.locality} onChange={e => set('locality', e.target.value)} placeholder="e.g. Miyapur, Hyderabad" /></div>
+          <div className="field"><label htmlFor="pe-occ">Occupation</label><input id="pe-occ" value={f.occupation} onChange={e => set('occupation', e.target.value)} placeholder="e.g. Software engineer, student, homemaker" /></div>
+        </div>
+        <p className="small faint">Your mobile number is changed by your temple president. Your details are seen only by you, your reporting leaders and your temple president.</p>
+        {err && <p className="err" role="alert">{err}</p>}
+        <div className="row gap end"><button type="button" className="btn ghost" onClick={() => onDone(false)}>Cancel</button><button className="btn primary" type="submit" id="profile-save" disabled={busy}>{busy ? 'Saving…' : 'Save details'}</button></div>
+      </Card>
+    </form>
   );
 }
 

@@ -58,6 +58,11 @@ create table users (
   mobile           text unique,
   is_active        boolean not null default true,
   consent_at       timestamptz,                          -- privacy notice accepted
+  -- Self sign-ups wait as 'pending' (no temple, role or leader) until the temple president approves.
+  approval         text not null default 'approved' check (approval in ('pending', 'approved', 'rejected')),
+  approval_note    text,                                 -- why a request was turned down, if given
+  reviewed_by      uuid references users(id),
+  reviewed_at      timestamptz,
   created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
   created_by uuid, updated_by uuid,
   check (email is not null or mobile is not null)
@@ -81,7 +86,13 @@ create table devotee_profiles (
   initiated_name    text,                                -- spiritual name, only if initiated
   deeksha_guru      text,                                -- Guru Maharaj (Deeksha Guru), only if initiated
   photo_path        text,                                -- Supabase Storage object path
-  temple_id         uuid references temples(id),       -- null only for platform administrators
+  temple_id         uuid references temples(id),       -- null only for platform administrators and pending sign-ups
+  requested_temple_id uuid references temples(id),     -- the temple a pending sign-up asked to join
+  gender            text check (gender is null or gender in ('male', 'female')),
+  birth_date        date,
+  locality          text,                               -- area or locality where they live
+  occupation        text,
+  initiation_answered boolean not null default true,    -- false until a self-registered person says whether they are initiated
   group_id          uuid references congregation_groups(id),
   joined_on         date not null default current_date,
   tracking_start    date not null default current_date,
@@ -99,6 +110,7 @@ create table devotee_profiles (
 );
 create index on devotee_profiles (temple_id);
 create index on devotee_profiles (group_id);
+create index devotee_profiles_requested on devotee_profiles (requested_temple_id) where requested_temple_id is not null;
 
 alter table temples add constraint temples_president_fk foreign key (president_id) references users(id);
 
@@ -408,6 +420,12 @@ language sql stable security definer set search_path = public as $$
   select temple_id from devotee_profiles where user_id = auth.uid();
 $$;
 
+-- The temple the signed-in person asked to join, if they are waiting for approval.
+create or replace function _my_requested_temple() returns uuid
+language sql stable security definer set search_path = public as $$
+  select requested_temple_id from devotee_profiles where user_id = auth.uid();
+$$;
+
 -- Is `target` anywhere below `leader` in the current reporting line?
 create or replace function reports_to(target uuid, leader uuid) returns boolean
 language sql stable security definer set search_path = public as $$
@@ -564,6 +582,9 @@ alter table announcements            enable row level security;
 create policy temples_read   on temples for select using (id = my_temple() or has_role('platform_admin'));
 create policy temples_admin  on temples for all    using (has_role('platform_admin')) with check (has_role('platform_admin'));
 create policy temples_pres   on temples for update using (president_id = auth.uid()) with check (president_id = auth.uid());
+-- A person waiting for approval may read their requested temple's row (to show its name).
+create policy temples_read_requested on temples for select using (id = _my_requested_temple());
+
 
 -- People directory: anyone you may view, plus your own reporting line upward (to see your leader's name).
 create policy users_read on users for select using (
@@ -762,6 +783,16 @@ language sql stable security definer set search_path = public as $$
   select has_role('platform_admin') or (p_temple is not null and has_role('temple_president', p_temple));
 $$;
 
+-- Sign-up requests waiting for the signed-in temple president (or any, for an administrator).
+create or replace function _signup_requests() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', u.id, 'name', p.full_name, 'mobile', coalesce(u.mobile, ''), 'templeId', p.requested_temple_id,
+           'at', _ts(u.created_at)) order by u.created_at), '[]'::jsonb)
+  from users u join devotee_profiles p on p.user_id = u.id
+  where u.approval = 'pending' and p.requested_temple_id is not null and _is_temple_admin(p.requested_temple_id);
+$$;
+
+
 create or replace function _hm(t time) returns text language sql immutable as $$ select to_char(t, 'HH24:MI') $$;
 
 -- One Sadhana record in the app's shape. Runs with the caller's rights, so reflections
@@ -879,6 +910,8 @@ language sql stable set search_path = public as $$
         'groupId', p.group_id, 'joined', p.joined_on, 'startDate', p.tracking_start,
         'targets', jsonb_build_object('rounds', coalesce(tg.rounds, 16), 'readMin', coalesce(tg.read_minutes, 120)),
         'active', u.is_active, 'archetype', 'live', 'hue', abs(hashtext(u.id::text)) % 360,
+        'approval', u.approval, 'requestedTempleId', p.requested_temple_id, 'initiationAnswered', coalesce(p.initiation_answered, true),
+        'gender', p.gender, 'birthDate', p.birth_date, 'locality', p.locality, 'occupation', p.occupation,
         'prefs', jsonb_build_object('reminder', coalesce(_hm(p.reminder_time), '20:30'), 'weekly', coalesce(p.weekly_summary, true),
                                     'monthly', coalesce(p.monthly_summary, true), 'lang', coalesce(p.preferred_lang, 'en'))))
       from users u
@@ -916,7 +949,8 @@ language sql stable set search_path = public as $$
         'templeId', i.temple_id, 'leaderId', i.leader_id, 'at', _ts(i.created_at), 'by', i.created_by, 'status', i.status,
         'role', i.role, 'claimed', i.claimed_at is not null) order by i.created_at desc) from invites i), '[]'::jsonb),
     'grants', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'adminId', g.admin_id, 'uid', g.devotee_id, 'reason', g.reason,
-        'at', _ts(g.created_at), 'until', _ts(g.expires_at), 'approvedBy', g.approved_by)) from support_access_grants g), '[]'::jsonb)
+        'at', _ts(g.created_at), 'until', _ts(g.expires_at), 'approvedBy', g.approved_by)) from support_access_grants g), '[]'::jsonb),
+    'signups', _signup_requests()
   );
 $$;
 
@@ -1456,6 +1490,9 @@ begin
     return jsonb_build_object('ok', false, 'message', wrong);
   end if;
   if not u.is_active then return jsonb_build_object('ok', false, 'message', 'This account is inactive. Please contact your temple office.'); end if;
+  if u.approval = 'rejected' then
+    return jsonb_build_object('ok', false, 'message', 'Your request to join was not approved. Please contact your temple office, or sign up again.');
+  end if;
 
   select email, encrypted_password into au from auth.users where id = u.id;
   if au.email is null then return jsonb_build_object('ok', false, 'message', 'This account cannot use PIN sign-in yet. Please sign in with your email.'); end if;
@@ -1781,6 +1818,178 @@ grant execute on function pin_login(text, text) to anon, authenticated;
 grant execute on function finish_pin_login(), my_pin_status(), set_my_pin(text, text), set_member_pin(uuid, text),
   import_people(uuid, jsonb, jsonb, boolean), norm_mobile(text), _pin_problem(text) to authenticated;
 
+
+-- ============================================================================
+-- Self sign-up: a devotee asks to join a temple; the temple president approves
+-- ============================================================================
+-- A sign-up creates a real account straight away (so the person can sign in with their mobile
+-- and PIN) but it is "pending": no temple, no role, no reporting leader. Every temple-scoped rule
+-- (my_temple(), has_role(), can_view_devotee()) therefore gives a pending person nothing but their
+-- own profile. When the president approves, they choose the reporting leader and the person joins
+-- the temple. When live sign-in moves to SMS codes, only how the account is signed in to changes.
+
+-- Temples a new devotee can choose from, before signing in: names only.
+create or replace function signup_temples() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name, 'city', coalesce(city, '')) order by name), '[]'::jsonb)
+  from temples where is_active;
+$$;
+
+-- Step 1 of joining, callable before signing in: create a pending account for this mobile number
+-- with the chosen PIN. The app then signs in with pin_login(). Returns {ok, message}.
+create or replace function self_signup(p_name text, p_mobile text, p_pin text, p_temple uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  nm text := btrim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g'));
+  m text := norm_mobile(p_mobile); problem text := _pin_problem(p_pin);
+  tp temples; u users; v_uid uuid; em text; existing uuid;
+begin
+  if length(nm) < 2 or length(nm) > 120 then return jsonb_build_object('ok', false, 'message', 'Please enter your full name.'); end if;
+  if m is null then return jsonb_build_object('ok', false, 'message', 'Please enter a valid 10-digit mobile number.'); end if;
+  if problem is not null then return jsonb_build_object('ok', false, 'message', problem); end if;
+  select * into tp from temples where id = p_temple and is_active;
+  if not found then return jsonb_build_object('ok', false, 'message', 'Please choose your temple from the list.'); end if;
+  -- Guard against floods of fake sign-ups from the public page.
+  if (select count(*) from users where approval = 'pending' and created_at > now() - interval '1 hour') >= 60
+     or (select count(*) from devotee_profiles where requested_temple_id = tp.id) >= 300 then
+    return jsonb_build_object('ok', false, 'message', 'Too many sign-up requests are waiting right now. Please try again later or contact your temple office.');
+  end if;
+
+  select * into u from users where norm_mobile(mobile) = m order by created_at limit 1 for update;
+  if found and u.approval <> 'rejected' then
+    return jsonb_build_object('ok', false, 'message', case when u.approval = 'pending'
+      then 'You have already asked to join. Please sign in with your mobile number and PIN to see your request.'
+      else 'This mobile number is already registered. Please sign in with your mobile number and PIN.' end);
+  end if;
+
+  if found then
+    -- Turned down before: ask again, as a fresh request.
+    v_uid := u.id;
+    update users set approval = 'pending', approval_note = null, reviewed_by = null, reviewed_at = null, is_active = true where id = v_uid;
+    update devotee_profiles set full_name = nm, requested_temple_id = tp.id where user_id = v_uid;
+  else
+    em := m || '@mobile.sadhanasetu.app';
+    select id into existing from auth.users where lower(email) = em;
+    if existing is not null and exists (select 1 from users where id = existing) then
+      return jsonb_build_object('ok', false, 'message', 'This mobile number is already registered. Please sign in with your mobile number and PIN.');
+    end if;
+    v_uid := coalesce(existing, gen_random_uuid());
+    if existing is null then
+      insert into auth.users(instance_id, id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                             confirmation_token, recovery_token, email_change_token_new, email_change, created_at, updated_at)
+        values ('00000000-0000-0000-0000-000000000000', v_uid, 'authenticated', 'authenticated', em, '', now(),
+                '{"provider":"email","providers":["email"]}', '{}', '', '', '', '', now(), now());
+      insert into auth.identities(id, user_id, provider_id, provider, identity_data, created_at, updated_at)
+        values (gen_random_uuid(), v_uid, v_uid::text, 'email', jsonb_build_object('sub', v_uid::text, 'email', em, 'email_verified', true, 'phone_verified', false), now(), now());
+    end if;
+    insert into users(id, mobile, approval) values (v_uid, m, 'pending');
+    insert into devotee_profiles(user_id, devotee_code, full_name, temple_id, requested_temple_id, initiation_answered)
+      values (v_uid, 'SS-' || nextval('devotee_code_seq'), nm, null, tp.id, false);
+  end if;
+  -- The person chose this PIN themselves, so they are not asked to change it.
+  insert into login_pins(user_id, pin_hash, must_change, set_by, updated_at)
+  values (v_uid, extensions.crypt(p_pin, extensions.gen_salt('bf', 8)), false, v_uid, now())
+  on conflict (user_id) do update set pin_hash = excluded.pin_hash, must_change = false, failed_count = 0, locked_until = null, set_by = excluded.set_by, updated_at = now();
+
+  insert into audit_logs(actor_id, temple_id, action, target, detail) values (v_uid, tp.id, 'signup.request', v_uid::text, to_jsonb(format('%s asked to join', nm)));
+  if tp.president_id is not null then
+    perform _notify(tp.president_id, 'assignment', format('%s asked to join %s. Please review the request under Devotee management.', nm, tp.name), 'people');
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- The temple president (or a platform administrator) approves a request and chooses the reporting
+-- leader, or turns it down. Returns null when done, or a message when refused.
+create or replace function review_signup(p_user uuid, p_approve boolean, p_leader uuid default null, p_note text default null) returns text
+language plpgsql security definer set search_path = public as $$
+declare u users; p devotee_profiles; t uuid; tname text;
+begin
+  select * into u from users where id = p_user for update;
+  select * into p from devotee_profiles where user_id = p_user;
+  if not found or u.approval <> 'pending' or p.requested_temple_id is null then raise exception 'This request was already reviewed.'; end if;
+  t := p.requested_temple_id;
+  if not _is_temple_admin(t) then
+    return _deny('signup.review', p_user::text, 'Only the temple president or a platform administrator can do this.', t);
+  end if;
+  select name into tname from temples where id = t;
+  if not p_approve then
+    update users set approval = 'rejected', approval_note = nullif(btrim(coalesce(p_note, '')), ''), reviewed_by = auth.uid(), reviewed_at = now() where id = p_user;
+    perform _audit('signup.reject', p_user::text, format('Turned down %s', p.full_name), t);
+    return null;
+  end if;
+  if p_leader is null then return 'Please choose who this devotee will report to.'; end if;
+  if _temple_of(p_leader) is distinct from t or not exists (select 1 from users where id = p_leader and is_active and approval = 'approved') then
+    return 'The reporting leader must be an active member of this temple.';
+  end if;
+
+  update users set approval = 'approved', approval_note = null, reviewed_by = auth.uid(), reviewed_at = now() where id = p_user;
+  update devotee_profiles set temple_id = t, requested_temple_id = null,
+         group_id = (select group_id from devotee_profiles where user_id = p_leader),
+         joined_on = (now() at time zone 'Asia/Kolkata')::date, tracking_start = (now() at time zone 'Asia/Kolkata')::date
+   where user_id = p_user;
+  insert into user_roles(user_id, role, temple_id, granted_by) values (p_user, 'devotee', t, auth.uid()) on conflict do nothing;
+  insert into devotee_hierarchy(devotee_id, leader_id, temple_id, created_by) values (p_user, p_leader, t, auth.uid());
+  insert into sadhana_targets(devotee_id, created_by) values (p_user, auth.uid()) on conflict do nothing;
+  if not exists (select 1 from user_roles where user_id = p_leader and role in ('leader', 'senior_leader', 'temple_president')) then
+    insert into user_roles(user_id, role, temple_id, granted_by) values (p_leader, 'leader', t, auth.uid());
+  end if;
+  perform _notify(p_user, 'assignment', format('Welcome to %s! Your request was approved. Your congregation leader is %s.', tname, _name(p_leader)), 'home');
+  if p_leader <> auth.uid() then perform _notify(p_leader, 'assignment', format('%s joined and reports to you.', p.full_name), 'congregation'); end if;
+  perform _audit('signup.approve', p_user::text, format('Approved %s; reports to %s', p.full_name, _name(p_leader)), t);
+  return null;
+end $$;
+
+-- The signed-in person updates their own details (also while waiting for approval).
+-- p: {name, isInitiated, initiatedName, deekshaGuru, gender, birthDate, locality, occupation}
+create or replace function update_my_profile(p jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); nm text := btrim(coalesce(p ->> 'name', '')); init boolean := coalesce((p ->> 'isInitiated')::boolean, false);
+        iname text := nullif(btrim(coalesce(p ->> 'initiatedName', '')), ''); guru text := nullif(btrim(coalesce(p ->> 'deekshaGuru', '')), '');
+        g text := nullif(lower(btrim(coalesce(p ->> 'gender', ''))), ''); bd date;
+begin
+  if me is null or not exists (select 1 from devotee_profiles where user_id = me) then raise exception 'Not signed in'; end if;
+  if length(nm) < 2 or length(nm) > 120 then return 'Please enter your original (legal) name.'; end if;
+  if init and (iname is null or guru is null) then return 'As an initiated devotee, please give both your initiated name and your Guru Maharaj (Deeksha Guru).'; end if;
+  if g is not null and g not in ('male', 'female') then return 'Please choose Male or Female.'; end if;
+  begin bd := nullif(p ->> 'birthDate', '')::date; exception when others then return 'Please enter a valid date of birth.'; end;
+  if bd is not null and (bd > current_date - interval '5 years' or bd < date '1900-01-01') then return 'Please enter a valid date of birth.'; end if;
+  update devotee_profiles set full_name = nm, is_initiated = init,
+         initiated_name = case when init then left(iname, 120) end, deeksha_guru = case when init then left(guru, 120) end,
+         initiation_answered = case when p ? 'isInitiated' then true else initiation_answered end,
+         gender = g, birth_date = bd,
+         locality = left(nullif(btrim(coalesce(p ->> 'locality', '')), ''), 120), occupation = left(nullif(btrim(coalesce(p ->> 'occupation', '')), ''), 120),
+         updated_at = now(), updated_by = me
+   where user_id = me;
+  perform _audit('profile.update', me::text, 'Updated own profile details', coalesce(_temple_of(me), _my_requested_temple()));
+  return null;
+end $$;
+
+-- Approval (and whether an account is active) changes only through the app's functions
+-- (review_signup, set_user_active), never by someone editing their own row directly.
+create or replace function guard_account_status() returns trigger language plpgsql as $$
+begin
+  if current_user in ('authenticated', 'anon') then
+    if TG_TABLE_NAME = 'users' then
+      if (new.approval, new.approval_note, new.reviewed_by, new.reviewed_at, new.is_active)
+         is distinct from (old.approval, old.approval_note, old.reviewed_by, old.reviewed_at, old.is_active) then
+        raise exception 'Account status can only be changed by the temple president.';
+      end if;
+    elsif (new.requested_temple_id, new.temple_id) is distinct from (old.requested_temple_id, old.temple_id) then
+      raise exception 'Temple membership can only be changed by the temple president.';
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists trg_guard_users_status on users;
+create trigger trg_guard_users_status before update on users for each row execute function guard_account_status();
+drop trigger if exists trg_guard_profile_temple on devotee_profiles;
+create trigger trg_guard_profile_temple before update on devotee_profiles for each row execute function guard_account_status();
+
+revoke execute on function _my_requested_temple(), signup_temples(), self_signup(text, text, text, uuid), _signup_requests(),
+  review_signup(uuid, boolean, uuid, text), update_my_profile(jsonb) from public;
+-- Choosing a temple and signing up happen before signing in, so the public (anon) key may call them.
+grant execute on function signup_temples(), self_signup(text, text, text, uuid) to anon, authenticated;
+grant execute on function _my_requested_temple(), _signup_requests(), review_signup(uuid, boolean, uuid, text), update_my_profile(jsonb) to authenticated;
 
 commit;
 
