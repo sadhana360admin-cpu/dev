@@ -553,3 +553,18 @@ details summary { cursor: pointer; font-weight: 600; color: var(--saffron-ink); 
 
 /* Bulk onboarding */
 .tbl tr.row-bad td { background: var(--red-soft); }
+
+/* Temple announcements */
+.ann-list { display: flex; flex-direction: column; gap: 14px; }
+.ann-form { display: flex; flex-direction: column; gap: 12px; }
+.ann { padding: 16px 18px; }
+.ann.important { border-left: 4px solid var(--saffron); }
+.ann-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ann-h h3 { margin: 0; font-size: 1.08rem; }
+.ann-text { white-space: pre-wrap; margin: 8px 0 10px; }
+.ann-text.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ann-f { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ann-actions { margin-left: auto; display: flex; gap: 6px; }
+.btn.danger { color: var(--red); }
+.home-ann { display: flex; flex-direction: column; gap: 10px; }
+.home-ann .ann { box-shadow: none; padding: 12px 14px; }

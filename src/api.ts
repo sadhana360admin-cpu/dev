@@ -7,7 +7,7 @@
 // The checks below mirror the database's rules so people get instant, clear messages, but the
 // database is what actually enforces them.
 import {
-  DB, User, Entry, DevoteeDetails, Correction, ekey, todayISO, addDays, computeScore, ruleFor, nowStamp, uidGen, RuleVersion, Temple, stampDate, Role,
+  DB, Announcement, User, Entry, DevoteeDetails, Correction, ekey, todayISO, addDays, computeScore, ruleFor, nowStamp, uidGen, RuleVersion, Temple, stampDate, Role,
 } from './core';
 import { seed } from './seed';
 import { getMode } from './backend/config';
@@ -25,11 +25,11 @@ let rev = 0;
 function load(): DB {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) { const d = JSON.parse(raw) as DB; if (d && d.version === 4) return d; }
+    if (raw) { const d = JSON.parse(raw) as DB; if (d && d.version === 4) return { ...emptyDB(), ...d }; }
   } catch { /* storage unavailable: run in memory */ }
   return seed();
 }
-const emptyDB = (): DB => ({ version: 4, seededOn: todayISO(), temples: [], users: [], groups: [], rules: [], entries: {}, feedback: [], notifs: [], corrections: [], audit: [], hier: [], invites: [], grants: [] });
+const emptyDB = (): DB => ({ version: 4, seededOn: todayISO(), temples: [], users: [], groups: [], rules: [], entries: {}, feedback: [], notifs: [], corrections: [], audit: [], hier: [], invites: [], grants: [], announcements: [] });
 db = isLive() ? emptyDB() : load();
 let saveTimer: number | undefined;
 function persist() {
@@ -311,6 +311,49 @@ export function sendFeedback(viewerId: string, to: string, text: string, kind: '
   audit(viewerId, 'guidance.send', to, kind);
   persist();
   remote('send_feedback', { p_to: to, p_text: text, p_kind: kind }).catch(() => undefined);
+}
+
+// ---------- temple announcements ----------
+/** Only the temple president, senior leaders and leaders may post. Everyone else in the temple reads them. */
+export const canAnnounce = (u?: User) => !!u && u.active && !!u.templeId && (u.role === 'president' || u.role === 'senior' || u.role === 'leader');
+/** May `u` edit or remove this announcement? Its author, or the temple president. */
+export const canManageAnnouncement = (u: User | undefined, a: Announcement) =>
+  !!u && u.templeId === a.templeId && ((a.author === u.id && canAnnounce(u)) || (u.role === 'president' && templeById(u.templeId)?.presidentId === u.id));
+/** The viewer's temple announcements, important ones first, then newest first. */
+export function announcements(viewerId: string): Announcement[] {
+  const v = userById(viewerId);
+  if (!v?.templeId) return [];
+  return (db.announcements || []).filter(a => a.templeId === v.templeId)
+    .sort((a, b) => (a.important === b.important ? (a.at < b.at ? 1 : -1) : a.important ? -1 : 1));
+}
+export function saveAnnouncement(viewerId: string, input: { id?: string; title: string; text: string; important: boolean }): Promise<void> {
+  const v = userById(viewerId);
+  const title = input.title.trim(), text = input.text.trim();
+  if (!title) throw new Error('Please give the announcement a title.');
+  if (!text) throw new Error('Please write the announcement.');
+  if (input.id) {
+    const a = db.announcements.find(x => x.id === input.id);
+    if (!a || !canManageAnnouncement(v, a)) { audit(viewerId, 'announcement.edit', String(input.id), 'Not the author', 'denied'); persist(); throw new AccessDenied('You can only edit your own announcements.'); }
+    Object.assign(a, { title, text, important: input.important, edited: nowStamp() });
+    audit(viewerId, 'announcement.edit', a.id, title);
+  } else {
+    if (!v || !canAnnounce(v)) { audit(viewerId, 'announcement.post', String(v?.templeId), 'Not a leader', 'denied'); persist(); throw new AccessDenied('Only the temple president, senior leaders and leaders can post announcements.'); }
+    const a: Announcement = { id: uidGen('a'), templeId: v.templeId!, author: v.id, title, text, important: input.important, at: nowStamp() };
+    db.announcements.push(a);
+    if (!isLive()) db.users.filter(u => u.templeId === v.templeId && u.id !== v.id && u.active)
+      .forEach(u => notify(u.id, 'announcement', `${input.important ? 'Important announcement' : 'New announcement'} from ${displayName(v)}: ${title}`, 'announcements'));
+    audit(viewerId, 'announcement.post', a.id, title);
+  }
+  persist();
+  return remote('save_announcement', { p_id: input.id ?? null, p_title: title, p_body: text, p_important: input.important });
+}
+export function deleteAnnouncement(viewerId: string, id: string): Promise<void> {
+  const v = userById(viewerId), a = db.announcements.find(x => x.id === id);
+  if (!a || !canManageAnnouncement(v, a)) { audit(viewerId, 'announcement.delete', id, 'Not the author', 'denied'); persist(); throw new AccessDenied('You can only remove your own announcements.'); }
+  db.announcements = db.announcements.filter(x => x.id !== id);
+  audit(viewerId, 'announcement.delete', id, 'Removed');
+  persist();
+  return remote('delete_announcement', { p_id: id });
 }
 
 // ---------- profile & management ----------

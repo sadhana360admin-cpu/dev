@@ -315,6 +315,21 @@ create table leader_feedback (
 create index on leader_feedback (to_user, created_at desc);
 create index on leader_feedback (from_user, created_at desc);
 
+-- Announcements: important updates or guidance a temple's leaders share with every member.
+create table announcements (
+  id          uuid primary key default gen_random_uuid(),
+  temple_id   uuid not null references temples(id) on delete cascade,
+  author_id   uuid not null references users(id),
+  title       text not null check (length(btrim(title)) between 1 and 140),
+  body        text not null check (length(btrim(body)) between 1 and 4000),
+  important   boolean not null default false,   -- shown first and on everyone's home page
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  updated_by  uuid references users(id)
+);
+create index on announcements (temple_id, created_at desc);
+create trigger trg_announcements_updated before update on announcements for each row execute function set_updated();
+
 create table sadhana_insights (
   id            uuid primary key default gen_random_uuid(),
   devotee_id    uuid not null references users(id) on delete cascade,
@@ -543,6 +558,7 @@ alter table notifications            enable row level security;
 alter table correction_requests      enable row level security;
 alter table support_access_grants    enable row level security;
 alter table audit_logs               enable row level security;
+alter table announcements            enable row level security;
 
 -- Temples: members see their own temple; admins see all; president and admin can edit.
 create policy temples_read   on temples for select using (id = my_temple() or has_role('platform_admin'));
@@ -625,6 +641,20 @@ create policy grants_create on support_access_grants for insert with check (
 
 create policy audit_read on audit_logs for select using (has_role('platform_admin') or has_role('temple_president', temple_id));
 -- Inserts into audit_logs happen only from SECURITY DEFINER functions and triggers (no insert policy for clients).
+
+-- Announcements: every member of the temple reads them. Only the temple's president, senior
+-- leaders and leaders may post; the author or the president may edit or remove one.
+create or replace function can_announce(p_temple uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select p_temple is not null and (has_role('temple_president', p_temple) or has_role('senior_leader', p_temple) or has_role('leader', p_temple));
+$$;
+create policy announcements_read   on announcements for select using (temple_id = my_temple() and exists (select 1 from users where id = auth.uid() and is_active));
+create policy announcements_post   on announcements for insert with check (author_id = auth.uid() and temple_id = my_temple() and can_announce(temple_id));
+create policy announcements_edit   on announcements for update
+  using ((author_id = auth.uid() and can_announce(temple_id)) or has_role('temple_president', temple_id))
+  with check (temple_id = my_temple() and ((author_id = auth.uid() and can_announce(temple_id)) or has_role('temple_president', temple_id)));
+create policy announcements_remove on announcements for delete
+  using ((author_id = auth.uid() and can_announce(temple_id)) or has_role('temple_president', temple_id));
 
 -- ============================================================================
 -- Invitations (accounts are created when an invited person first signs in)
@@ -866,6 +896,9 @@ language sql stable set search_path = public as $$
       from daily_sadhana d where d.sadhana_date >= (select d from today) - 400), '{}'::jsonb),
     'feedback', coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'from', f.from_user, 'to', f.to_user, 'at', _ts(f.created_at), 'text', f.body, 'kind', f.kind) order by f.created_at)
       from leader_feedback f), '[]'::jsonb),
+    'announcements', coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'templeId', a.temple_id, 'author', a.author_id, 'title', a.title, 'text', a.body,
+        'important', a.important, 'at', _ts(a.created_at), 'edited', case when a.updated_at > a.created_at + interval '1 minute' then _ts(a.updated_at) end)
+        order by a.important desc, a.created_at desc) from (select * from announcements order by created_at desc limit 100) a), '[]'::jsonb),
     'notifs', coalesce((select jsonb_agg(jsonb_build_object('id', n.id, 'uid', n.user_id, 'at', _ts(n.created_at), 'kind', n.kind, 'text', n.body, 'read', n.read_at is not null, 'link', n.link) order by n.created_at desc)
       from (select * from notifications order by created_at desc limit 200) n), '[]'::jsonb),
     'corrections', coalesce((select jsonb_agg(jsonb_build_object('id', c.id, 'uid', c.devotee_id, 'date', d.sadhana_date, 'at', _ts(c.created_at), 'reason', c.reason,
@@ -1662,6 +1695,60 @@ exception
 end $$;
 
 -- ============================================================================
+-- App API: temple announcements
+-- ============================================================================
+-- Post a new announcement (p_id null) or edit one (p_id given). The checks here match the
+-- row-level security policies, which also guard the table itself.
+create or replace function save_announcement(p_id uuid, p_title text, p_body text, p_important boolean) returns text
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); t uuid := my_temple(); new_id uuid; n int;
+begin
+  if length(btrim(coalesce(p_title, ''))) = 0 then raise exception 'Please give the announcement a title.'; end if;
+  if length(btrim(coalesce(p_body, ''))) = 0 then raise exception 'Please write the announcement.'; end if;
+  if p_id is null then
+    if not coalesce(can_announce(t), false) then
+      return _deny('announcement.post', coalesce(t::text, ''), 'Only the temple president, senior leaders and leaders can post announcements.');
+    end if;
+    insert into announcements(temple_id, author_id, title, body, important)
+      values (t, me, btrim(p_title), btrim(p_body), coalesce(p_important, false)) returning id into new_id;
+    perform _announce_notify(new_id);
+    perform _audit('announcement.post', new_id::text, btrim(p_title), t);
+  else
+    update announcements a set title = btrim(p_title), body = btrim(p_body), important = coalesce(p_important, false)
+     where a.id = p_id and a.temple_id = t and ((a.author_id = me and can_announce(t)) or has_role('temple_president', t));
+    get diagnostics n = row_count;
+    if n = 0 then return _deny('announcement.edit', p_id::text, 'You can only edit your own announcements.'); end if;
+    perform _audit('announcement.edit', p_id::text, btrim(p_title), t);
+  end if;
+  return null;
+end $$;
+
+create or replace function delete_announcement(p_id uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare me uuid := auth.uid(); t uuid := my_temple(); n int;
+begin
+  delete from announcements a
+   where a.id = p_id and a.temple_id = t and ((a.author_id = me and can_announce(t)) or has_role('temple_president', t));
+  get diagnostics n = row_count;
+  if n = 0 then return _deny('announcement.delete', p_id::text, 'You can only remove your own announcements.'); end if;
+  perform _audit('announcement.delete', p_id::text, 'Removed');
+  return null;
+end $$;
+
+-- Tell every active member of the temple (except the author) about a new announcement.
+create or replace function _announce_notify(p_id uuid) returns void
+language sql security definer set search_path = public as $$
+  insert into notifications(user_id, kind, body, link)
+  select p.user_id, 'announcement',
+         format('%s%s: %s', case when a.important then 'Important announcement from ' else 'New announcement from ' end, _name(a.author_id), a.title),
+         'announcements'
+    from announcements a
+    join devotee_profiles p on p.temple_id = a.temple_id
+    join users u on u.id = p.user_id and u.is_active
+   where a.id = p_id and p.user_id <> a.author_id;
+$$;
+
+-- ============================================================================
 -- Privileges: the app (role "authenticated") may call only the App API functions.
 -- ============================================================================
 revoke all on all tables in schema public from anon;
@@ -1677,10 +1764,11 @@ grant execute on function
   review_correction(uuid, boolean, text), send_feedback(uuid, text, feedback_kind), mark_notifications_read(uuid),
   update_targets(int, int), update_prefs(jsonb), log_event(text, text, text), create_invite(jsonb), review_invite(uuid, boolean),
   reassign_leader(uuid, uuid), set_user_active(uuid, boolean), add_rule_version(jsonb), update_temple(uuid, jsonb),
-  create_temple(text, text, text, text), import_sadhana(uuid, jsonb)
+  create_temple(text, text, text, text), import_sadhana(uuid, jsonb),
+  save_announcement(uuid, text, text, boolean), delete_announcement(uuid)
   to authenticated;
 -- Policies and invoker functions call these helpers, so signed-in users need to execute them.
-grant execute on function has_role(role_code, uuid), my_temple(), reports_to(uuid, uuid), can_view_devotee(uuid), can_view_reflection(uuid),
+grant execute on function has_role(role_code, uuid), my_temple(), reports_to(uuid, uuid), can_view_devotee(uuid), can_view_reflection(uuid), can_announce(uuid),
   _entry_json(uuid, boolean), _hm(time), _ts(timestamptz), _deny(text, text, text, uuid) to authenticated;
 
 -- Mobile + PIN sign-in and bulk onboarding.

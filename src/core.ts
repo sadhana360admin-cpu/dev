@@ -96,6 +96,8 @@ export interface Entry {
 }
 
 export interface Feedback { id: string; from: string; to: string; at: string; text: string; kind: 'encouragement' | 'guidance' | 'question' }
+/** An update or guidance from a temple's president, senior leader or leader, seen by every member of the temple. */
+export interface Announcement { id: string; templeId: string; author: string; title: string; text: string; important: boolean; at: string; edited?: string | null }
 export interface Notif { id: string; uid: string; at: string; kind: string; text: string; read: boolean; link?: string }
 export interface Correction {
   id: string; uid: string; date: string; at: string; reason: string;
@@ -124,6 +126,7 @@ export interface DB {
   hier: HierChange[];
   invites: Invite[];
   grants: SupportGrant[];
+  announcements: Announcement[];
 }
 
 // ---------- date helpers (all dates are YYYY-MM-DD in the temple time zone) ----------
