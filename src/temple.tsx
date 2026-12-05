@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { User, RuleVersion, addDays, monthStart, fmtDate, fmtDay, fmtStamp, weekStart, avg, sum, computeScore, todayISO, ROLE_LABEL } from './core';
+import { User, SignupRequest, RuleVersion, addDays, monthStart, fmtDate, fmtDay, fmtStamp, weekStart, avg, sum, computeScore, todayISO, ROLE_LABEL } from './core';
 import * as api from './api';
 import { useApp, PageHead, Card, Kpi, fmt0, fmt1, fmtPct, fmtHrs, Avatar, Seg, Denied, Empty, Modal } from './ui';
 import { LineChart, Legend, Meters } from './charts';
@@ -206,11 +206,23 @@ export function PeoplePage() {
   const [move, setMove] = useState<User | null>(null);
   const [inv, setInv] = useState(false);
   const [pinFor, setPinFor] = useState<User | null>(null);
+  const [review, setReview] = useState<{ r: SignupRequest; approve: boolean } | null>(null);
+  const signups = api.signupRequests(me.id);
   const people = [me, ...api.visibleDevotees(me.id)].filter(u => !q || (u.name + u.email + (u.initiatedName || '')).toLowerCase().includes(q.toLowerCase()));
   const invites = api.invitesFor(me.id);
   return (
     <div className="page">
       <PageHead eyebrow={api.templeById(me.templeId)?.name} title="Devotee management" sub="Create and manage leaders and devotees, approve invitations, and activate or deactivate accounts." actions={<><button className="btn ghost" onClick={() => go('onboard')}>Bulk upload from Excel</button><button className="btn ghost" onClick={() => go('import')}>Import past Sadhana</button><button className="btn primary" onClick={() => setInv(true)}>Invite devotee</button></>} />
+      {signups.length > 0 && (
+        <Card title={`Sign-up requests (${signups.length})`} sub="These devotees signed themselves up. Approve to add them to the temple and choose who they report to." id="signup-requests">
+          {signups.map(r => (
+            <div key={r.id} className="signup-req">
+              <div><b>{r.name}</b><div className="small faint">{fmtMobileShort(r.mobile)} · asked {fmtStamp(r.at)}{me.role === 'admin' ? ` · ${api.templeById(r.templeId)?.name}` : ''}</div></div>
+              <div className="row gap"><button className="btn ghost sm" onClick={() => setReview({ r, approve: false })}>Reject</button><button className="btn primary sm" onClick={() => setReview({ r, approve: true })}>Approve…</button></div>
+            </div>
+          ))}
+        </Card>
+      )}
       {invites.filter(i => i.status === 'pending').length > 0 && (
         <Card title="Invitations awaiting approval">
           {invites.filter(i => i.status === 'pending').map(i => (
@@ -249,8 +261,51 @@ export function PeoplePage() {
       {move && <MoveModal u={move} onClose={() => setMove(null)} />}
       {inv && <InviteModal onClose={() => setInv(false)} />}
       {pinFor && <SetPinModal u={pinFor} onClose={() => setPinFor(null)} />}
+      {review && <ReviewSignupModal r={review.r} approve={review.approve} onClose={() => setReview(null)} />}
       {void rev}
     </div>
+  );
+}
+
+const fmtMobileShort = (m: string) => { const d = m.replace(/\D/g, '').slice(-10); return d.length === 10 ? `${d.slice(0, 5)} ${d.slice(5)}` : m; };
+
+/** Approve a sign-up (choosing the reporting leader) or turn it down. */
+function ReviewSignupModal({ r, approve, onClose }: { r: SignupRequest; approve: boolean; onClose: () => void }) {
+  const { me, toast } = useApp();
+  const temple = api.templeById(r.templeId);
+  const candidates = api.db_().users.filter(u => u.templeId === r.templeId && u.active && u.role !== 'admin').sort((a, b) => api.displayName(a).localeCompare(api.displayName(b)));
+  const [leader, setLeader] = useState(temple?.presidentId && candidates.some(c => c.id === temple.presidentId) ? temple.presidentId : candidates[0]?.id || '');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const go = async () => {
+    setErr(''); setBusy(true);
+    try {
+      await api.reviewSignup(me.id, r.id, approve, approve ? leader : undefined, note);
+      toast(approve ? `${r.name} approved and now reports to ${api.displayName(api.userById(leader))}` : `${r.name}'s request was turned down`);
+      onClose();
+    } catch (e) { setErr((e as Error).message); setBusy(false); }
+  };
+  return (
+    <Modal title={(approve ? 'Approve ' : 'Turn down ') + r.name} onClose={onClose}>
+      {approve ? (
+        <>
+          <p className="small">{r.name} ({fmtMobileShort(r.mobile)}) will join {temple?.name}. Choose the congregation leader they will report to. You can change it later under Devotee management.</p>
+          <div className="field"><label htmlFor="su-leader">Reporting leader</label>
+            <select id="su-leader" value={leader} onChange={e => setLeader(e.target.value)}>
+              {candidates.map(c => <option key={c.id} value={c.id}>{api.fullName(c)} · {c.id === temple?.presidentId ? 'Temple president' : ROLE_LABEL[c.role === 'devotee' && api.children(c.id).length ? 'leader' : c.role]}</option>)}
+            </select></div>
+        </>
+      ) : (
+        <>
+          <p className="small">{r.name} will not be able to sign in. They may send a new request later.</p>
+          <div className="field"><label htmlFor="su-note">Reason (optional)</label><input id="su-note" value={note} onChange={e => setNote(e.target.value)} /></div>
+        </>
+      )}
+      {err && <p className="err" role="alert">{err}</p>}
+      <div className="row gap end"><button className="btn ghost" onClick={onClose}>Cancel</button>
+        <button className={'btn ' + (approve ? 'primary' : 'danger')} id="su-confirm" disabled={busy || (approve && !leader)} onClick={go}>{busy ? 'Saving…' : approve ? 'Approve and add' : 'Turn down'}</button></div>
+    </Modal>
   );
 }
 

@@ -36,6 +36,8 @@ async function seedTemple() {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const p = await ctx.newPage();
+  // The profile-completion reminder (tested in signup.e2e.cjs) is skipped whenever it appears.
+  await p.addLocatorHandler(p.locator('#profile-skip'), () => p.click('#profile-skip'));
   const errors = [];
   p.on('pageerror', e => errors.push(e.message));
   async function pinSignIn(mobile, pin) {
