@@ -4,6 +4,7 @@ import * as api from './api';
 import { summarize, streak, dayState, insights, trendLabel, Insight } from './stats';
 import { useApp, PageHead, Card, Kpi, RangeBar, RangeKey, rangeOf, fmt0, fmt1, fmtPct, fmtHrs, StatusPill, Seg, Empty, Denied, Lotus, Avatar } from './ui';
 import { LineChart, BarChart, Legend, Meters, Compare, Ring } from './charts';
+import { AnnouncementCard } from './announce';
 
 const W_COLORS = ['var(--w1)', 'var(--w2)', 'var(--w3)', 'var(--w4)'];
 const W_NAMES = ['Before 10 AM', '10 AM–6 PM', '6–9 PM', 'After 9 PM'];
@@ -19,6 +20,8 @@ export function HomePage() {
   const ins = useMemo(() => insights(entries, me, today), [entries]);
   const fb = api.feedbackThread(me.id, me.id).filter(f => f.to === me.id).slice(-1)[0];
   const team = api.visibleDevotees(me.id);
+  // Important announcements from the last 30 days first, then any from the last week.
+  const anns = api.announcements(me.id).filter(a => Date.now() - Date.parse(a.at) < (a.important ? 30 : 7) * 86400000).slice(0, 2);
   const teamToday = team.length ? api.entriesFor(me.id, team.map(t => t.id), today, today) : new Map();
   const teamSub = [...teamToday.values()].filter(a => a[0]?.status === 'submitted').length;
   const hour = Number(new Date().toLocaleString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', hour12: false }));
@@ -57,6 +60,11 @@ export function HomePage() {
         {team.length > 0 && (
           <Card title="Your congregation today" actions={<button className="btn ghost sm" onClick={() => go(me.role === 'president' ? 'president' : 'leader')}>Open dashboard</button>}>
             <div className="team-today"><b>{teamSub}</b> of {team.length} devotees have submitted today.<div className="bar"><div style={{ width: (teamSub / team.length) * 100 + '%' }} /></div></div>
+          </Card>
+        )}
+        {anns.length > 0 && (
+          <Card title="Announcements" actions={<button className="btn ghost sm" onClick={() => go('announcements')}>See all</button>}>
+            <div className="home-ann">{anns.map(a => <AnnouncementCard key={a.id} a={a} compact />)}</div>
           </Card>
         )}
         <Card title="Insights for you" actions={<button className="btn ghost sm" onClick={() => go('insights')}>See all</button>}>

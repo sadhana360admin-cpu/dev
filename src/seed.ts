@@ -284,5 +284,9 @@ export function seed(): DB {
     hier: sub2 ? [{ uid: sub2.id, from: 'u_l12', to: 'u_dt1_1_2', at: new Date(Date.now() - 45 * 86400000).toISOString(), by: 'u_p1' }] : [],
     invites: [{ id: 'i1', name: 'Vaishnavi Kulkarni', email: 'vaishnavi.k@example.org', mobile: '+91 98480 11223', isInitiated: false, templeId: 't1', leaderId: DEMO.leader, at: new Date(Date.now() - 6 * 86400000).toISOString(), by: DEMO.leader, status: 'pending' }],
     grants: [],
+    announcements: [
+      { id: 'a1', templeId: 't1', author: DEMO.president, title: 'Ekadashi fasting this Friday', text: 'Ekadashi falls on Friday. Please try to chant a few extra rounds, and break the fast after sunrise on Saturday. Evening kirtan starts at 6:30 PM.', important: true, at: new Date(Date.now() - 2 * 86400000).toISOString() },
+      { id: 'a0', templeId: 't1', author: DEMO.leader, title: 'Reading circle on Sunday', text: 'We will read Bhagavad Gita chapter 12 together after the Sunday feast. Bring your questions.', important: false, at: new Date(Date.now() - 5 * 86400000).toISOString() },
+    ],
   };
 }

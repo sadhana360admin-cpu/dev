@@ -10,7 +10,7 @@ tests/backend/reset-db.sh
 # in another terminal: the local Supabase stand-in on port 54321
 npm run mock-supabase
 
-# database API and row-level security (16 checks)
+# database API and row-level security (16 checks, plus onboarding and announcements below)
 npm run test:backend
 
 # browser test of the whole app in live mode (18 checks)
@@ -32,4 +32,14 @@ hierarchy, PIN sign-in, lockout, permissions). The browser test needs the mock a
 ```bash
 tests/backend/reset-db.sh
 npm run test:e2e:onboard     # 19 checks
+```
+
+## Temple announcements
+
+`npm run test:backend` also runs `tests/backend/temple-announcements.test.mjs` (5 checks: who may
+post, edit and remove, temple isolation, and row-level security on the table itself). The browser test:
+
+```bash
+tests/backend/reset-db.sh
+npm run test:e2e:announce    # 9 checks
 ```

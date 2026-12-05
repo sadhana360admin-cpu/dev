@@ -11,6 +11,7 @@ import { ReportsPage, NotificationsPage, ProfilePage, LoginPage, DemoGuide } fro
 import { ImportPage } from './import';
 import { useLiveSession, LiveLogin, AccountStatus, Loading, ChoosePin } from './live';
 import { OnboardPage } from './onboard';
+import { AnnouncementsPage } from './announce';
 import { setMode } from './backend/config';
 
 interface NavItem { v: View; l: string; ic: string }
@@ -22,7 +23,7 @@ function navFor(me: User): { title: string; items: NavItem[] }[] {
   }
   out.push({ title: 'My Sadhana', items: [
     { v: 'home', l: 'Home', ic: '⌂' }, { v: 'entry', l: "Today's Sadhana", ic: '✎' }, { v: 'dashboard', l: 'My progress', ic: '↗' }, { v: 'calendar', l: 'Calendar', ic: '▦' },
-    { v: 'history', l: 'History', ic: '≡' }, { v: 'insights', l: 'Insights', ic: '✦' }, { v: 'guidance', l: 'Guidance', ic: '✉' }, { v: 'reports', l: 'Reports', ic: '⎙' },
+    { v: 'history', l: 'History', ic: '≡' }, { v: 'insights', l: 'Insights', ic: '✦' }, { v: 'guidance', l: 'Guidance', ic: '✉' }, { v: 'announcements', l: 'Announcements', ic: '📢' }, { v: 'reports', l: 'Reports', ic: '⎙' },
   ] });
   const lead: NavItem[] = [];
   if (api.children(me.id).length && me.role !== 'president') lead.push({ v: 'leader', l: 'My congregation', ic: '◎' });
@@ -33,7 +34,7 @@ function navFor(me: User): { title: string; items: NavItem[] }[] {
   out.push({ title: 'Account', items: [{ v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }] });
   return out;
 }
-const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard', 'import'];
+const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard', 'import', 'announcements'];
 function allowed(me: User, v: View): boolean {
   if (v === 'guide' || v === 'profile' || v === 'notifications') return true;
   if (v === 'devotee') return me.role !== 'admin';
@@ -147,6 +148,7 @@ function Shell({ liveUid, onLiveSignOut }: { liveUid?: string; onLiveSignOut?: (
     case 'audit': page = <AuditPage />; break;
     case 'import': page = <ImportPage />; break;
     case 'onboard': page = <OnboardPage />; break;
+    case 'announcements': page = <AnnouncementsPage />; break;
     case 'guide': page = <DemoGuide switchTo={switchTo} />; break;
     default: page = <HomePage />;
   }
