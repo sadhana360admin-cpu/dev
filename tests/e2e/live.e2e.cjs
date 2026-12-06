@@ -17,6 +17,8 @@ const check = (name, ok, extra = '') => { results.push({ name, ok }); console.lo
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   const p = await ctx.newPage();
+  // The profile-completion reminder (tested in signup.e2e.cjs) is skipped whenever it appears.
+  await p.addLocatorHandler(p.locator('#profile-skip'), () => p.click('#profile-skip'));
   const errors = [];
   p.on('pageerror', e => errors.push(e.message));
 
@@ -144,6 +146,8 @@ const check = (name, ok, extra = '') => { results.push({ name, ok }); console.lo
     const s = await r.json();
     const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const q = await ctx2.newPage();
+    // The profile-completion reminder (tested in signup.e2e.cjs) is skipped whenever it appears.
+    await q.addLocatorHandler(q.locator('#profile-skip'), () => q.click('#profile-skip'));
     q.on('pageerror', e => errors.push(e.message));
     await q.goto(`${APP}#access_token=${s.access_token}&refresh_token=${s.refresh_token}&expires_in=3600&expires_at=${s.expires_at}&token_type=bearer&type=magiclink`);
     await q.waitForSelector('.shell', { timeout: 15000 });

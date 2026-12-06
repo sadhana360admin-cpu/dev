@@ -43,3 +43,14 @@ post, edit and remove, temple isolation, and row-level security on the table its
 tests/backend/reset-db.sh
 npm run test:e2e:announce    # 9 checks
 ```
+
+## Self sign-up and approval
+
+`npm run test:backend` also runs `tests/backend/signup.test.mjs` (6 checks: sign-up form rules,
+what a pending person can and can't do, the president's approval with a leader, rejection). The
+browser test:
+
+```bash
+tests/backend/reset-db.sh
+npm run test:e2e:signup      # 22 checks
+```

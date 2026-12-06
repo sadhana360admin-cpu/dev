@@ -7,7 +7,7 @@
 // The checks below mirror the database's rules so people get instant, clear messages, but the
 // database is what actually enforces them.
 import {
-  DB, Announcement, User, Entry, DevoteeDetails, Correction, ekey, todayISO, addDays, computeScore, ruleFor, nowStamp, uidGen, RuleVersion, Temple, stampDate, Role,
+  DB, Announcement, SignupRequest, User, Entry, DevoteeDetails, Correction, ekey, todayISO, addDays, computeScore, ruleFor, nowStamp, uidGen, RuleVersion, Temple, stampDate, Role,
 } from './core';
 import { seed } from './seed';
 import { getMode } from './backend/config';
@@ -29,7 +29,7 @@ function load(): DB {
   } catch { /* storage unavailable: run in memory */ }
   return seed();
 }
-const emptyDB = (): DB => ({ version: 4, seededOn: todayISO(), temples: [], users: [], groups: [], rules: [], entries: {}, feedback: [], notifs: [], corrections: [], audit: [], hier: [], invites: [], grants: [], announcements: [] });
+const emptyDB = (): DB => ({ version: 4, seededOn: todayISO(), temples: [], users: [], groups: [], rules: [], entries: {}, feedback: [], notifs: [], corrections: [], audit: [], hier: [], invites: [], grants: [], announcements: [], signups: [] });
 db = isLive() ? emptyDB() : load();
 let saveTimer: number | undefined;
 function persist() {
@@ -629,4 +629,83 @@ export async function setMemberPin(viewerId: string, uid: string, pin: string): 
   if (!normMobile(u.mobile)) return `${u.name} has no valid mobile number on file, so they cannot sign in with a PIN.`;
   if (!isLive()) { audit(viewerId, 'pin.reset', uid, `Set a new sign-in PIN for ${u.name}`); persist(); return null; }
   try { await call('set_member_pin', { p_user: uid, p_pin: pin }); return null; } catch (e) { return (e as Error).message; }
+}
+
+// ---------- self sign-up and profile completion ----------
+/** Waiting for the temple president to approve their sign-up: they may only see and edit their own profile. */
+export const isPending = (u?: User) => u?.approval === 'pending';
+
+/** Sign-up requests the viewer may review: their own temple's (president) or every temple's (administrator). */
+export function signupRequests(viewerId: string): SignupRequest[] {
+  const v = userById(viewerId);
+  if (!v) return [];
+  return (db.signups || []).filter(r => v.role === 'admin' || (v.role === 'president' && r.templeId === v.templeId));
+}
+
+/** Approve a sign-up and choose who the devotee reports to, or turn it down. */
+export async function reviewSignup(viewerId: string, id: string, approve: boolean, leaderId?: string, note?: string): Promise<void> {
+  const r = (db.signups || []).find(x => x.id === id);
+  if (!r) throw new Error('This request was already reviewed.');
+  assertTempleAdmin(viewerId, r.templeId);
+  const L = leaderId ? userById(leaderId) : undefined;
+  if (approve && (!L || L.templeId !== r.templeId || !L.active)) throw new Error('Please choose who this devotee will report to.');
+  if (isLive()) {
+    await flush();
+    await call('review_signup', { p_user: id, p_approve: approve, p_leader: approve ? leaderId : null, p_note: note || null });
+    await refresh().catch(() => undefined);
+    return;
+  }
+  db.signups = (db.signups || []).filter(x => x.id !== id);
+  if (approve && L) {
+    createUser(viewerId, { name: r.name, email: '', mobile: r.mobile, isInitiated: false, leaderId: L.id }, L);
+    const u = db.users[db.users.length - 1];
+    u.initiationAnswered = false;
+    notify(u.id, 'assignment', `Welcome to ${templeById(r.templeId)?.name}! Your request was approved. Your congregation leader is ${displayName(L)}.`, 'home');
+    audit(viewerId, 'signup.approve', u.id, `Approved ${r.name}; reports to ${L.name}`);
+  } else {
+    audit(viewerId, 'signup.reject', id, `Turned down ${r.name}`);
+  }
+  persist();
+}
+
+/** The details a devotee fills in about themselves. */
+export interface ProfileInput {
+  name: string; isInitiated: boolean | null; initiatedName: string; deekshaGuru: string;
+  gender: '' | 'male' | 'female'; birthDate: string; locality: string; occupation: string;
+}
+/** Save your own profile details. Returns a message when they were not accepted. */
+export async function updateMyProfile(viewerId: string, p: ProfileInput): Promise<string | null> {
+  const name = p.name.trim().replace(/\s+/g, ' ');
+  if (name.length < 2) return 'Please enter your original (legal) name.';
+  if (p.isInitiated && (!p.initiatedName.trim() || !p.deekshaGuru.trim())) return 'As an initiated devotee, please give both your initiated name and your Guru Maharaj (Deeksha Guru).';
+  if (p.birthDate && (p.birthDate > addDays(todayISO(), -365 * 5) || p.birthDate < '1900-01-01')) return 'Please enter a valid date of birth.';
+  const payload: Record<string, unknown> = { name, gender: p.gender || null, birthDate: p.birthDate || null, locality: p.locality.trim(), occupation: p.occupation.trim() };
+  if (p.isInitiated !== null) Object.assign(payload, { isInitiated: p.isInitiated, initiatedName: p.isInitiated ? p.initiatedName.trim() : '', deekshaGuru: p.isInitiated ? p.deekshaGuru.trim() : '' });
+  if (isLive()) {
+    try { await flush(); await call('update_my_profile', { p: payload }); } catch (e) { return (e as Error).message; }
+    await refresh().catch(() => undefined);
+    return null;
+  }
+  const u = userById(viewerId)!;
+  Object.assign(u, { name, gender: p.gender || null, birthDate: p.birthDate || null, locality: p.locality.trim() || null, occupation: p.occupation.trim() || null });
+  if (p.isInitiated !== null) Object.assign(u, { isInitiated: p.isInitiated, initiatedName: p.isInitiated ? p.initiatedName.trim() : undefined, deekshaGuru: p.isInitiated ? p.deekshaGuru.trim() : undefined, initiationAnswered: true });
+  audit(viewerId, 'profile.update', viewerId, 'Updated own profile details');
+  persist();
+  return null;
+}
+
+/** How much of their profile a devotee has filled in, and what is still missing. */
+export function profileCompletion(u: User): { pct: number; missing: string[] } {
+  const items: [string, boolean][] = [
+    ['Original (legal) name', !!u.name?.trim()],
+    ['Mobile number', !!normMobile(u.mobile)],
+    ['Whether you are initiated', u.initiationAnswered !== false],
+    ...(u.isInitiated ? [['Initiated name', !!u.initiatedName?.trim()], ['Guru Maharaj (Deeksha Guru)', !!u.deekshaGuru?.trim()]] as [string, boolean][] : []),
+    ['Gender', !!u.gender],
+    ['Date of birth', !!u.birthDate],
+    ['Area or locality', !!u.locality?.trim()],
+    ['Occupation', !!u.occupation?.trim()],
+  ];
+  const done = items.filter(([, ok]) => ok).length;
+  return { pct: Math.round((done / items.length) * 100), missing: items.filter(([, ok]) => !ok).map(([k]) => k) };
 }
