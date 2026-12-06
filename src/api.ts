@@ -382,12 +382,82 @@ export function reassign(viewerId: string, uid: string, newLeader: string) {
   if (L.templeId !== u.templeId) throw new Error('Cross-temple reporting is not allowed without explicit authorization.');
   db.hier.unshift({ uid, from: u.leaderId, to: L.id, at: nowStamp(), by: viewerId });
   u.leaderId = L.id;
-  u.groupId = L.groupId ?? u.groupId;
   if (L.role === 'devotee') L.role = 'leader';
+  regroup(u.templeId);
   notify(L.id, 'assignment', `${u.name} now reports to you.`, 'congregation');
   audit(viewerId, 'hierarchy.reassign', uid, `New leader: ${L.name}`);
   persist();
   remote('reassign_leader', { p_devotee: uid, p_leader: newLeader }).catch(() => undefined);
+}
+// ---------- congregation groups ----------
+// Everyone in a group leader's reporting line belongs to that group, unless a leader further down
+// leads a group of their own. The president can also place one person by hand ("pinned").
+export const templeGroups = (templeId: string | null | undefined) => db.groups.filter(g => g.templeId === templeId).sort((a, b) => a.name.localeCompare(b.name));
+export const groupMembers = (groupId: string) => db.users.filter(u => u.groupId === groupId);
+/** The group a person would be in automatically: the nearest group leader at or above them. */
+export function autoGroupFor(uid: string): string | null {
+  const u = userById(uid);
+  const seen = new Set<string>();
+  for (let x = u; x && !seen.has(x.id); x = userById(x.leaderId)) {
+    seen.add(x.id);
+    const g = db.groups.find(gr => gr.leaderId === x!.id && gr.templeId === u!.templeId);
+    if (g) return g.id;
+  }
+  return null;
+}
+function regroup(templeId: string | null) {
+  if (!templeId) return;
+  db.users.filter(u => u.templeId === templeId && !u.groupPinned).forEach(u => { u.groupId = autoGroupFor(u.id); });
+}
+/** Create a group (no id) or rename it / change its leader. */
+export function saveGroup(viewerId: string, input: { id?: string; templeId: string; name: string; leaderId: string }): Promise<void> {
+  const existing = input.id ? groupById(input.id) : undefined;
+  if (input.id && !existing) throw new Error('This group no longer exists.');
+  const t = existing?.templeId ?? input.templeId;
+  assertTempleAdmin(viewerId, t);
+  const name = input.name.trim().replace(/\s+/g, ' ');
+  if (!name) throw new Error('Please give the group a name.');
+  if (name.length > 60) throw new Error('Please keep the group name to 60 characters or fewer.');
+  if (db.groups.some(g => g.templeId === t && g.id !== input.id && g.name.toLowerCase() === name.toLowerCase())) throw new Error(`There is already a group called "${name}".`);
+  const L = userById(input.leaderId);
+  if (!L) throw new Error('Please choose the group\'s leader.');
+  if (L.templeId !== t || !L.active) throw new Error('The group leader must be an active member of this temple.');
+  const other = db.groups.find(g => g.leaderId === L.id && g.id !== input.id);
+  if (other) throw new Error(`${displayName(L)} already leads ${other.name}. A leader can lead only one group.`);
+  const newLeader = !existing || existing.leaderId !== L.id;
+  if (existing) { existing.name = name; existing.leaderId = L.id; audit(viewerId, 'group.update', existing.id, `Group ${name}, led by ${L.name}`); }
+  else { const g = { id: uidGen('g'), templeId: t, name, leaderId: L.id }; db.groups.push(g); audit(viewerId, 'group.create', g.id, `Created group ${name}, led by ${L.name}`); }
+  regroup(t);
+  if (newLeader && L.id !== viewerId && !isLive()) notify(L.id, 'assignment', `You are now the leader of the group ${name}.`, 'congregation');
+  persist();
+  return remote('save_group', { p_id: input.id ?? null, p_temple: t, p_name: name, p_leader: L.id });
+}
+/** Remove a group; its members are placed again automatically. */
+export function deleteGroup(viewerId: string, id: string): Promise<void> {
+  const g = groupById(id);
+  if (!g) return Promise.resolve();
+  assertTempleAdmin(viewerId, g.templeId);
+  db.users.filter(u => u.groupId === id).forEach(u => { u.groupId = null; u.groupPinned = false; });
+  db.groups = db.groups.filter(x => x.id !== id);
+  regroup(g.templeId);
+  audit(viewerId, 'group.delete', id, `Removed group ${g.name}`);
+  persist();
+  return remote('delete_group', { p_id: id });
+}
+/** Place one person in a group by hand, or (null) let them follow their leader's group again. */
+export function setMemberGroup(viewerId: string, uid: string, groupId: string | null): Promise<void> {
+  const u = userById(uid);
+  if (!u) throw new Error('Unknown user');
+  assertTempleAdmin(viewerId, u.templeId);
+  if (groupId === null) { u.groupPinned = false; u.groupId = autoGroupFor(uid); }
+  else {
+    const g = groupById(groupId);
+    if (!g || g.templeId !== u.templeId) throw new Error('Please choose a group from this temple.');
+    u.groupPinned = true; u.groupId = g.id;
+  }
+  audit(viewerId, 'group.member', uid, groupId ? `${u.name} placed in ${groupById(groupId)!.name}` : `${u.name} follows their leader's group`);
+  persist();
+  return remote('set_member_group', { p_user: uid, p_group: groupId });
 }
 export function setActive(viewerId: string, uid: string, active: boolean) {
   const u = userById(uid)!; assertTempleAdmin(viewerId, u.templeId); u.active = active;

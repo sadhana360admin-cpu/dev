@@ -77,6 +77,8 @@ create table congregation_groups (
   created_by uuid, updated_by uuid,
   unique (temple_id, name)
 );
+-- A leader leads at most one group, so everyone in their reporting line has one clear group.
+create unique index congregation_groups_one_per_leader on congregation_groups (leader_id) where leader_id is not null;
 
 create table devotee_profiles (
   user_id           uuid primary key references users(id) on delete cascade,
@@ -94,6 +96,7 @@ create table devotee_profiles (
   occupation        text,
   initiation_answered boolean not null default true,    -- false until a self-registered person says whether they are initiated
   group_id          uuid references congregation_groups(id),
+  group_pinned      boolean not null default false,       -- true when the president placed this person in a group by hand
   joined_on         date not null default current_date,
   tracking_start    date not null default current_date,
   preferred_lang    text not null default 'en' check (preferred_lang in ('en', 'te', 'hi')),
@@ -907,7 +910,7 @@ language sql stable set search_path = public as $$
             when exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'senior_leader') then 'senior'
             when exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'leader') then 'leader'
             else 'devotee' end,
-        'groupId', p.group_id, 'joined', p.joined_on, 'startDate', p.tracking_start,
+        'groupId', p.group_id, 'groupPinned', coalesce(p.group_pinned, false), 'joined', p.joined_on, 'startDate', p.tracking_start,
         'targets', jsonb_build_object('rounds', coalesce(tg.rounds, 16), 'readMin', coalesce(tg.read_minutes, 120)),
         'active', u.is_active, 'archetype', 'live', 'hue', abs(hashtext(u.id::text)) % 360,
         'approval', u.approval, 'requestedTempleId', p.requested_temple_id, 'initiationAnswered', coalesce(p.initiation_answered, true),
@@ -918,7 +921,7 @@ language sql stable set search_path = public as $$
       left join devotee_profiles p on p.user_id = u.id
       left join devotee_hierarchy h on h.devotee_id = u.id and h.valid_to is null
       left join lateral (select rounds, read_minutes from sadhana_targets x where x.devotee_id = u.id order by valid_from desc limit 1) tg on true), '[]'::jsonb),
-    'groups', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'templeId', g.temple_id, 'name', g.name, 'leaderId', g.leader_id)) from congregation_groups g), '[]'::jsonb),
+    'groups', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'templeId', g.temple_id, 'name', g.name, 'leaderId', g.leader_id) order by g.name) from congregation_groups g), '[]'::jsonb),
     'rules', coalesce((select jsonb_agg(jsonb_build_object(
         'id', v.id, 'templeId', r.temple_id, 'effectiveFrom', v.effective_from, 'mangala', v.mangala_points, 'sb', v.sb_points,
         'w1', v.pts_before_10, 'w2', v.pts_10_to_18, 'w3', v.pts_18_to_21, 'w4', v.pts_after_21, 'scoreAfter9', v.score_after_21,
@@ -1200,7 +1203,7 @@ begin
   if cur is not distinct from p_leader then return null; end if;
   update devotee_hierarchy set valid_to = now() where devotee_id = p_devotee and valid_to is null;
   insert into devotee_hierarchy(devotee_id, leader_id, temple_id, created_by) values (p_devotee, p_leader, t, auth.uid());
-  update devotee_profiles set group_id = coalesce((select group_id from devotee_profiles where user_id = p_leader), group_id) where user_id = p_devotee;
+  perform _regroup(t);
   if not exists (select 1 from user_roles where user_id = p_leader and role in ('leader', 'senior_leader', 'temple_president')) then
     insert into user_roles(user_id, role, temple_id, granted_by) values (p_leader, 'leader', t, auth.uid());
   end if;
@@ -1924,11 +1927,11 @@ begin
 
   update users set approval = 'approved', approval_note = null, reviewed_by = auth.uid(), reviewed_at = now() where id = p_user;
   update devotee_profiles set temple_id = t, requested_temple_id = null,
-         group_id = (select group_id from devotee_profiles where user_id = p_leader),
          joined_on = (now() at time zone 'Asia/Kolkata')::date, tracking_start = (now() at time zone 'Asia/Kolkata')::date
    where user_id = p_user;
   insert into user_roles(user_id, role, temple_id, granted_by) values (p_user, 'devotee', t, auth.uid()) on conflict do nothing;
   insert into devotee_hierarchy(devotee_id, leader_id, temple_id, created_by) values (p_user, p_leader, t, auth.uid());
+  perform _regroup(t);
   insert into sadhana_targets(devotee_id, created_by) values (p_user, auth.uid()) on conflict do nothing;
   if not exists (select 1 from user_roles where user_id = p_leader and role in ('leader', 'senior_leader', 'temple_president')) then
     insert into user_roles(user_id, role, temple_id, granted_by) values (p_leader, 'leader', t, auth.uid());
@@ -1976,6 +1979,8 @@ begin
       end if;
     elsif (new.requested_temple_id, new.temple_id) is distinct from (old.requested_temple_id, old.temple_id) then
       raise exception 'Temple membership can only be changed by the temple president.';
+    elsif (new.group_id, new.group_pinned) is distinct from (old.group_id, old.group_pinned) and not has_role('temple_president', old.temple_id) then
+      raise exception 'Congregation groups can only be changed by the temple president.';
     end if;
   end if;
   return new;
@@ -1990,6 +1995,119 @@ revoke execute on function _my_requested_temple(), signup_temples(), self_signup
 -- Choosing a temple and signing up happen before signing in, so the public (anon) key may call them.
 grant execute on function signup_temples(), self_signup(text, text, text, uuid) to anon, authenticated;
 grant execute on function _my_requested_temple(), _signup_requests(), review_signup(uuid, boolean, uuid, text), update_my_profile(jsonb) to authenticated;
+
+-- ============================================================================
+-- Congregation groups: the temple president names groups and picks each group's leader
+-- ============================================================================
+-- Everyone in a group leader's reporting line belongs to that group automatically, unless a
+-- leader further down leads a group of their own (their line then belongs to that group).
+-- The president can also place one person in a group by hand ("pinned"); automatic changes
+-- leave that person where they were put until the president sets them back to automatic.
+
+-- The group a person belongs to automatically: the nearest group leader at or above them.
+create or replace function _group_for(p_user uuid) returns uuid
+language sql stable security definer set search_path = public as $$
+  with recursive up(uid, depth) as (
+    select p_user, 0
+    union all
+    select h.leader_id, up.depth + 1 from up join devotee_hierarchy h on h.devotee_id = up.uid and h.valid_to is null
+     where h.leader_id is not null and up.depth < 100
+  )
+  select g.id from up join congregation_groups g on g.leader_id = up.uid
+   where g.temple_id = _temple_of(p_user) order by up.depth limit 1;
+$$;
+
+-- Bring every automatically placed member of a temple into their group.
+create or replace function _regroup(p_temple uuid) returns void
+language sql security definer set search_path = public as $$
+  update devotee_profiles p set group_id = x.g
+    from (select user_id, _group_for(user_id) as g from devotee_profiles where temple_id = p_temple and not group_pinned) x
+   where p.user_id = x.user_id and p.group_id is distinct from x.g;
+$$;
+
+-- Create a group (p_id null) or rename it / change its leader. Returns null, or why it was refused.
+create or replace function save_group(p_id uuid, p_temple uuid, p_name text, p_leader uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare g congregation_groups; t uuid; nm text := btrim(coalesce(p_name, '')); other text;
+begin
+  if p_id is not null then
+    select * into g from congregation_groups where id = p_id;
+    if not found then return 'This group no longer exists.'; end if;
+    t := g.temple_id;
+  else
+    t := p_temple;
+  end if;
+  if t is null or not _is_temple_admin(t) then
+    return _deny('group.save', coalesce(p_id::text, nm), 'Only the temple president or a platform administrator can do this.', t);
+  end if;
+  if nm = '' then return 'Please give the group a name.'; end if;
+  if length(nm) > 60 then return 'Please keep the group name to 60 characters or fewer.'; end if;
+  if exists (select 1 from congregation_groups where temple_id = t and lower(name) = lower(nm) and id is distinct from p_id) then
+    return format('There is already a group called "%s".', nm);
+  end if;
+  if p_leader is null then return 'Please choose the group''s leader.'; end if;
+  if _temple_of(p_leader) is distinct from t or not exists (select 1 from users where id = p_leader and is_active and approval = 'approved') then
+    return 'The group leader must be an active member of this temple.';
+  end if;
+  select name into other from congregation_groups where leader_id = p_leader and id is distinct from p_id;
+  if other is not null then return format('%s already leads %s. A leader can lead only one group.', _name(p_leader), other); end if;
+
+  if p_id is null then
+    insert into congregation_groups(temple_id, name, leader_id, created_by, updated_by) values (t, nm, p_leader, auth.uid(), auth.uid()) returning * into g;
+    perform _audit('group.create', g.id::text, format('Created group %s, led by %s', nm, _name(p_leader)), t);
+  else
+    update congregation_groups set name = nm, leader_id = p_leader, updated_by = auth.uid(), updated_at = now() where id = p_id;
+    perform _audit('group.update', p_id::text, format('Group %s, led by %s', nm, _name(p_leader)), t);
+  end if;
+  perform _regroup(t);
+  if g.leader_id is distinct from p_leader or p_id is null then
+    if p_leader is distinct from auth.uid() then
+      perform _notify(p_leader, 'assignment', format('You are now the leader of the group %s.', nm), 'congregation');
+    end if;
+  end if;
+  return null;
+end $$;
+
+-- Remove a group. Its members are placed again automatically (often in no group).
+create or replace function delete_group(p_id uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare g congregation_groups;
+begin
+  select * into g from congregation_groups where id = p_id;
+  if not found then return null; end if;
+  if not _is_temple_admin(g.temple_id) then
+    return _deny('group.delete', p_id::text, 'Only the temple president or a platform administrator can do this.', g.temple_id);
+  end if;
+  update devotee_profiles set group_id = null, group_pinned = false where group_id = p_id;
+  delete from congregation_groups where id = p_id;
+  perform _regroup(g.temple_id);
+  perform _audit('group.delete', p_id::text, format('Removed group %s', g.name), g.temple_id);
+  return null;
+end $$;
+
+-- Place one person in a group by hand, or (p_group null) let them follow their leader's group again.
+create or replace function set_member_group(p_user uuid, p_group uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare t uuid := _temple_of(p_user); gname text;
+begin
+  if t is null or not _is_temple_admin(t) then
+    return _deny('group.member', p_user::text, 'Only the temple president or a platform administrator can do this.', t);
+  end if;
+  if p_group is null then
+    update devotee_profiles set group_pinned = false, group_id = _group_for(p_user) where user_id = p_user;
+    perform _audit('group.member', p_user::text, format('%s now follows their leader''s group', _name(p_user)), t);
+    return null;
+  end if;
+  select name into gname from congregation_groups where id = p_group and temple_id = t;
+  if gname is null then return 'Please choose a group from this temple.'; end if;
+  update devotee_profiles set group_id = p_group, group_pinned = true where user_id = p_user;
+  perform _audit('group.member', p_user::text, format('%s placed in %s', _name(p_user), gname), t);
+  return null;
+end $$;
+
+revoke execute on function _group_for(uuid), _regroup(uuid) from public, anon, authenticated;
+revoke execute on function save_group(uuid, uuid, text, uuid), delete_group(uuid), set_member_group(uuid, uuid) from public, anon;
+grant execute on function save_group(uuid, uuid, text, uuid), delete_group(uuid), set_member_group(uuid, uuid) to authenticated;
 
 commit;
 

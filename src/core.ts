@@ -20,6 +20,8 @@ export interface User {
   leaderId: string | null;
   role: Role;
   groupId: string | null;
+  /** true when the temple president placed this person in a group by hand (otherwise they follow their leader's group) */
+  groupPinned?: boolean;
   joined: string;
   startDate: string;
   targets: { rounds: number; readMin: number };

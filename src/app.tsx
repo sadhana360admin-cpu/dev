@@ -12,6 +12,7 @@ import { ImportPage } from './import';
 import { useLiveSession, LiveLogin, AccountStatus, Loading, ChoosePin } from './live';
 import { OnboardPage } from './onboard';
 import { AnnouncementsPage } from './announce';
+import { GroupsPage } from './groups';
 import { setMode } from './backend/config';
 
 interface NavItem { v: View; l: string; ic: string }
@@ -27,14 +28,14 @@ function navFor(me: User): { title: string; items: NavItem[] }[] {
   ] });
   const lead: NavItem[] = [];
   if (api.children(me.id).length && me.role !== 'president') lead.push({ v: 'leader', l: 'My congregation', ic: '◎' });
-  if (me.role === 'president') lead.push({ v: 'president', l: 'Temple dashboard', ic: '◎' }, { v: 'hierarchy', l: 'Hierarchy', ic: '⑂' }, { v: 'people', l: 'Devotee management', ic: '☺' }, { v: 'import', l: 'Import past Sadhana', ic: '⇪' });
+  if (me.role === 'president') lead.push({ v: 'president', l: 'Temple dashboard', ic: '◎' }, { v: 'hierarchy', l: 'Hierarchy', ic: '⑂' }, { v: 'groups', l: 'Groups', ic: '◈' }, { v: 'people', l: 'Devotee management', ic: '☺' }, { v: 'import', l: 'Import past Sadhana', ic: '⇪' });
   if (api.children(me.id).length || me.role === 'president') lead.push({ v: 'corrections', l: 'Corrections', ic: '✓' });
   if (lead.length) out.push({ title: me.role === 'president' ? 'Temple' : 'Leadership', items: lead });
   if (me.role === 'president') out.push({ title: 'Configuration', items: [{ v: 'temple', l: 'Temple settings', ic: '⚙' }, { v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }, { v: 'scoring', l: 'Scoring rules', ic: '∑' }, { v: 'audit', l: 'Audit log', ic: '☰' }] });
   out.push({ title: 'Account', items: [{ v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }] });
   return out;
 }
-const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard', 'import', 'announcements'];
+const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard', 'import', 'announcements', 'groups'];
 function allowed(me: User, v: View): boolean {
   // Waiting for approval: only their own profile until the temple president approves.
   if (api.isPending(me)) return v === 'profile' || v === 'guide';
@@ -157,6 +158,7 @@ function Shell({ liveUid, onLiveSignOut }: { liveUid?: string; onLiveSignOut?: (
     case 'corrections': page = <CorrectionsPage />; break;
     case 'president': page = <PresidentDashboard />; break;
     case 'hierarchy': page = <HierarchyPage />; break;
+    case 'groups': page = <GroupsPage />; break;
     case 'people': page = <PeoplePage />; break;
     case 'temple': page = <TemplePage />; break;
     case 'scoring': page = <ScoringPage />; break;
