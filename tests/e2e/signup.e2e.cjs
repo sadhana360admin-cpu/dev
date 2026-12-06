@@ -84,7 +84,7 @@ async function seedTemple() {
   check('a waiting-for-approval banner is shown', (await p.textContent('.pending-banner')).includes('Browser Signup Temple'));
   check('My profile is open', await p.isVisible('h1:has-text("Radha Krishna Murthy")'));
   const locked = await p.$$eval('.side .nav-i', els => els.map(e => ({ t: e.textContent, d: e.disabled })));
-  check('every other menu item is disabled', locked.length > 5 && locked.every(i => i.t.includes('My profile') ? !i.d : i.d), JSON.stringify(locked.filter(i => !i.d).map(i => i.t)));
+  check('every other menu item is disabled (the mahamantra guide stays open)', locked.length > 5 && locked.every(i => i.t.includes('My profile') || i.t.includes('The mahamantra') ? !i.d : i.d), JSON.stringify(locked.filter(i => !i.d).map(i => i.t)));
   await p.evaluate(() => { location.hash = 'entry'; });
   await p.waitForTimeout(300);
   check('typing another page address does not open it', await p.isVisible('.denied') || await p.isVisible('h1:has-text("Radha Krishna Murthy")'));

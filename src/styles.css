@@ -589,3 +589,39 @@ details summary { cursor: pointer; font-weight: 600; color: var(--saffron-ink); 
 .kpis.mb { margin-bottom: 16px; }
 .linklike { border: 0; background: none; padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font: inherit; }
 .tag-g { font-size: .72rem; color: var(--ink-2); background: var(--surface-2); border-radius: 99px; padding: 1px 8px; white-space: nowrap; }
+
+/* ---------- the mahamantra guide ---------- */
+.mm-mantra-card { text-align: center; background: linear-gradient(180deg, var(--saffron-soft), var(--surface)); }
+.mm-mantra { font-family: var(--f-display); color: var(--maroon); font-size: clamp(1.35rem, 1rem + 1.6vw, 2rem); line-height: 1.35; margin: 6px 0 12px; }
+.mm-mantra p { margin: 0; }
+.mm-cap { color: var(--ink-2); max-width: 56ch; margin: 0 auto; }
+.mm-facts { margin: 16px 0; }
+.mm-mala { display: block; width: 100%; max-width: 320px; margin: 0 auto; }
+.mm-bead { fill: var(--w2); }
+.mm-bead.first { fill: var(--green); }
+.mm-bead.last { fill: var(--maroon); }
+.mm-head { fill: var(--saffron); stroke: var(--maroon); stroke-width: 2; }
+.mm-lbl { fill: var(--ink-2); font-size: 12px; font-family: var(--f-body); }
+.mm-lbl.small { font-size: 10.5px; }
+.mm-big { fill: var(--maroon); font-size: 40px; font-family: var(--f-display); }
+.mm-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+.mm .grid2 { margin-bottom: 16px; }
+.mm-calc { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-bottom: 14px; }
+.mm-calc input { width: 80px; }
+.mm-calc-out { display: flex; flex-wrap: wrap; gap: 10px 24px; }
+.mm-calc-out div { display: flex; flex-direction: column; }
+.mm-calc-out b { font-size: 1.2rem; color: var(--maroon); }
+.mm-calc-out span { font-size: .8rem; color: var(--ink-2); }
+.mm-tbl { max-width: 520px; }
+
+/* ---------- chanting report ---------- */
+.ch-grid { margin-top: 12px; display: grid; gap: 16px; }
+.ch-sec { border-bottom: 1px solid var(--line); }
+.ch-sec:last-child { border-bottom: 0; }
+.ch-h { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 4px; background: none; border: 0; text-align: left; cursor: pointer; }
+.ch-h:disabled { cursor: default; color: var(--ink-2); }
+.ch-h > span:first-child { flex: 1; }
+.ch-n { min-width: 2.2em; text-align: center; padding: 1px 8px; border-radius: 99px; background: var(--saffron-soft); color: var(--saffron-ink); }
+.ch-sec.empty .ch-n { background: var(--surface-2); color: var(--ink-2); font-weight: 400; }
+.ch-chev { width: 1em; color: var(--ink-2); }
+.ch-tbl .pill { margin-left: 6px; }

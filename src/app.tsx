@@ -13,33 +13,34 @@ import { useLiveSession, LiveLogin, AccountStatus, Loading, ChoosePin } from './
 import { OnboardPage } from './onboard';
 import { AnnouncementsPage } from './announce';
 import { GroupsPage } from './groups';
+import { MahamantraPage, ChantingReportPage } from './japa';
 import { setMode } from './backend/config';
 
 interface NavItem { v: View; l: string; ic: string }
 function navFor(me: User): { title: string; items: NavItem[] }[] {
   const out: { title: string; items: NavItem[] }[] = [];
   if (me.role === 'admin') {
-    out.push({ title: 'Platform', items: [{ v: 'admin', l: 'Administration', ic: '⚙' }, { v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }, { v: 'audit', l: 'Audit log', ic: '☰' }, { v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }] });
+    out.push({ title: 'Platform', items: [{ v: 'admin', l: 'Administration', ic: '⚙' }, { v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }, { v: 'audit', l: 'Audit log', ic: '☰' }, { v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }, { v: 'mahamantra', l: 'The mahamantra', ic: '❁' }] });
     return out;
   }
   out.push({ title: 'My Sadhana', items: [
     { v: 'home', l: 'Home', ic: '⌂' }, { v: 'entry', l: "Today's Sadhana", ic: '✎' }, { v: 'dashboard', l: 'My progress', ic: '↗' }, { v: 'calendar', l: 'Calendar', ic: '▦' },
-    { v: 'history', l: 'History', ic: '≡' }, { v: 'insights', l: 'Insights', ic: '✦' }, { v: 'guidance', l: 'Guidance', ic: '✉' }, { v: 'announcements', l: 'Announcements', ic: '📢' }, { v: 'reports', l: 'Reports', ic: '⎙' },
+    { v: 'history', l: 'History', ic: '≡' }, { v: 'insights', l: 'Insights', ic: '✦' }, { v: 'guidance', l: 'Guidance', ic: '✉' }, { v: 'announcements', l: 'Announcements', ic: '📢' }, { v: 'reports', l: 'Reports', ic: '⎙' }, { v: 'mahamantra', l: 'The mahamantra', ic: '❁' },
   ] });
   const lead: NavItem[] = [];
   if (api.children(me.id).length && me.role !== 'president') lead.push({ v: 'leader', l: 'My congregation', ic: '◎' });
-  if (me.role === 'president') lead.push({ v: 'president', l: 'Temple dashboard', ic: '◎' }, { v: 'hierarchy', l: 'Hierarchy', ic: '⑂' }, { v: 'groups', l: 'Groups', ic: '◈' }, { v: 'people', l: 'Devotee management', ic: '☺' }, { v: 'import', l: 'Import past Sadhana', ic: '⇪' });
+  if (me.role === 'president') lead.push({ v: 'president', l: 'Temple dashboard', ic: '◎' }, { v: 'hierarchy', l: 'Hierarchy', ic: '⑂' }, { v: 'groups', l: 'Groups', ic: '◈' }, { v: 'chanting', l: 'Chanting report', ic: '❁' }, { v: 'people', l: 'Devotee management', ic: '☺' }, { v: 'import', l: 'Import past Sadhana', ic: '⇪' });
   if (api.children(me.id).length || me.role === 'president') lead.push({ v: 'corrections', l: 'Corrections', ic: '✓' });
   if (lead.length) out.push({ title: me.role === 'president' ? 'Temple' : 'Leadership', items: lead });
   if (me.role === 'president') out.push({ title: 'Configuration', items: [{ v: 'temple', l: 'Temple settings', ic: '⚙' }, { v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }, { v: 'scoring', l: 'Scoring rules', ic: '∑' }, { v: 'audit', l: 'Audit log', ic: '☰' }] });
   out.push({ title: 'Account', items: [{ v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }] });
   return out;
 }
-const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard', 'import', 'announcements', 'groups'];
+const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard', 'import', 'announcements', 'groups', 'mahamantra', 'chanting'];
 function allowed(me: User, v: View): boolean {
   // Waiting for approval: only their own profile until the temple president approves.
-  if (api.isPending(me)) return v === 'profile' || v === 'guide';
-  if (v === 'guide' || v === 'profile' || v === 'notifications') return true;
+  if (api.isPending(me)) return v === 'profile' || v === 'guide' || v === 'mahamantra';
+  if (v === 'guide' || v === 'profile' || v === 'notifications' || v === 'mahamantra') return true;
   if (v === 'devotee') return me.role !== 'admin';
   if (v === 'leader' && me.role === 'president') return true;
   return navFor(me).some(s => s.items.some(i => i.v === v));
@@ -159,6 +160,8 @@ function Shell({ liveUid, onLiveSignOut }: { liveUid?: string; onLiveSignOut?: (
     case 'president': page = <PresidentDashboard />; break;
     case 'hierarchy': page = <HierarchyPage />; break;
     case 'groups': page = <GroupsPage />; break;
+    case 'mahamantra': page = <MahamantraPage />; break;
+    case 'chanting': page = <ChantingReportPage />; break;
     case 'people': page = <PeoplePage />; break;
     case 'temple': page = <TemplePage />; break;
     case 'scoring': page = <ScoringPage />; break;
@@ -188,7 +191,7 @@ function Shell({ liveUid, onLiveSignOut }: { liveUid?: string; onLiveSignOut?: (
               <div key={s.title} className="nav-sec">
                 <div className="nav-t">{s.title}</div>
                 {s.items.map(i => {
-                  const locked = pending && i.v !== 'profile';
+                  const locked = pending && i.v !== 'profile' && i.v !== 'mahamantra';
                   return (
                     <button key={i.v} className={'nav-i' + (v === i.v || (i.v === 'leader' && v === 'devotee') ? ' on' : '') + (locked ? ' locked' : '')} aria-current={v === i.v ? 'page' : undefined}
                       disabled={locked} title={locked ? 'Available after your temple president approves your request' : undefined} onClick={() => go(i.v)}>
@@ -263,7 +266,7 @@ function PendingBanner({ me }: { me: User }) {
   return (
     <div className="pending-banner" role="status">
       <b>Your request to join {t?.name || 'your temple'} is waiting for approval.</b>
-      <span>Your temple president will approve it and choose your congregation leader. Until then you can see and update your profile. The other pages open once you are approved.</span>
+      <span>Your temple president will approve it and choose your congregation leader. Until then you can see and update your profile and read about the Hare Krishna mahamantra. The other pages open once you are approved.</span>
     </div>
   );
 }

@@ -50,7 +50,7 @@ export async function exportPdf(t: Table, filename: string) {
   return saveFile(filename + '.pdf', doc.output('blob'));
 }
 
-function ExportButtons({ table, filename }: { table: Table; filename: string }) {
+export function ExportButtons({ table, filename }: { table: Table; filename: string }) {
   const { toast, me } = useApp();
   const [busy, setBusy] = useState('');
   const run = async (kind: 'pdf' | 'xlsx') => {
