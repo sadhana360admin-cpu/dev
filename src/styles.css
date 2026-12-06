@@ -580,3 +580,12 @@ details summary { cursor: pointer; font-weight: 600; color: var(--saffron-ink); 
 .signup-req:last-child { border-bottom: 0; }
 .completion { display: flex; align-items: center; gap: 12px; }
 .completion .meter-track { flex: 1; margin: 0; }
+
+/* Congregation groups */
+.grp-stats tr.sel td { background: var(--saffron-soft); }
+.grp-stats tr.faint-row td { color: var(--ink-2); }
+.grp-stats td:first-child { min-width: 150px; }
+.h-sub { font-size: .95rem; margin: 4px 0 8px; }
+.kpis.mb { margin-bottom: 16px; }
+.linklike { border: 0; background: none; padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font: inherit; }
+.tag-g { font-size: .72rem; color: var(--ink-2); background: var(--surface-2); border-radius: 99px; padding: 1px 8px; white-space: nowrap; }

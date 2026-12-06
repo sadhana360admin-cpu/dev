@@ -54,3 +54,13 @@ browser test:
 tests/backend/reset-db.sh
 npm run test:e2e:signup      # 22 checks
 ```
+
+## Congregation groups
+
+`npm run test:backend` also runs `tests/backend/groups.test.mjs` (6 checks: automatic membership,
+groups inside groups, unique names and one group per leader, placing by hand, permissions and
+row-level security, removing a group). The browser test (15 checks), on a freshly reset database:
+
+```bash
+tests/backend/reset-db.sh && npm run test:e2e:groups
+```

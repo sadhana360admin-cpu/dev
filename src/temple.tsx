@@ -5,6 +5,7 @@ import { useApp, PageHead, Card, Kpi, fmt0, fmt1, fmtPct, fmtHrs, Avatar, Seg, D
 import { LineChart, Legend, Meters } from './charts';
 import { buildRows, aggregate, TeamTable } from './leader';
 import { SetPinModal } from './onboard';
+import { MemberGroupModal } from './groups';
 
 const G_COLORS = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)', 'var(--s5)', 'var(--s6)'];
 
@@ -38,10 +39,12 @@ export function PresidentDashboard() {
     { label: 'Japa', value: a.comp.chant, max: rule.chantMax },
     { label: 'Reading and hearing', value: a.comp.read, max: rule.readMax },
   ].sort((x, y) => x.value / x.max - y.value / y.max);
+  const lows = [...gSeries.flatMap(s => s.values), ...wkAvg(null)].filter((v): v is number => v != null);
+  const gLow = lows.length ? Math.max(0, Math.floor((Math.min(...lows) - 5) / 10) * 10) : 0;
   const groupRows = groups.map(g => {
     const ids = new Set(members.filter(m => m.groupId === g.id).map(m => m.id));
     const gr = rows.filter(r => ids.has(r.u.id));
-    return { g, a: aggregate(gr), leader: api.userById(g.leaderId)! };
+    return { g, a: aggregate(gr), leader: api.userById(g.leaderId) };
   });
   return (
     <div className="page">
@@ -49,7 +52,7 @@ export function PresidentDashboard() {
       <div className="kpis">
         <Kpi label="Registered devotees" value={members.length} note={`${members.filter(m => m.active).length} active accounts`} />
         <Kpi label="Active in Sadhana" value={a.active} note="submitted in last 30 days" />
-        <Kpi label="Congregation leaders" value={leaders.length - 1} note={`${groups.length} groups`} onClick={() => go('hierarchy')} />
+        <Kpi label="Congregation leaders" value={leaders.length - 1} note={`${groups.length} ${groups.length === 1 ? 'group' : 'groups'}`} onClick={() => go('groups')} />
         <Kpi label="Submitted today" value={fmtPct((a.todaySub / members.length) * 100)} note={`${a.todaySub} of ${members.length}`} />
         <Kpi label="Monthly submission" value={fmtPct(a.completion)} />
         <Kpi label="Temple average score" value={fmt1(a.avgScore)} trend={{ label: (a.avgScore - a.prevAvg >= 0 ? '+' : '') + fmt1(a.avgScore - a.prevAvg), dir: a.avgScore - a.prevAvg >= 2 ? 1 : a.avgScore - a.prevAvg <= -2 ? -1 : 0 }} note=" vs last month" />
@@ -62,15 +65,16 @@ export function PresidentDashboard() {
       </div>
       <div className="grid2 charts">
         <Card title="Weekly average score by group" sub="Last 13 weeks; dashed line is the whole temple" className="span2">
-          <LineChart ariaLabel="Weekly average score by group" labels={weeks} xFmt={l => fmtDate(l)} yMin={Math.max(0, Math.floor((Math.min(...gSeries.flatMap(s => s.values.filter((v): v is number => v != null))) - 5) / 10) * 10)} yMax={100} yFmt={v => fmt0(v)}
+          <LineChart ariaLabel="Weekly average score by group" labels={weeks} xFmt={l => fmtDate(l)} yMin={gLow} yMax={100} yFmt={v => fmt0(v)}
             series={[...gSeries, { name: 'Temple', color: 'var(--maroon)', values: wkAvg(null), dashed: true, width: 2.5 }]} />
           <Legend items={[...gSeries.map(s => ({ name: s.name, color: s.color })), { name: 'Temple', color: 'var(--maroon)', dashed: true }]} />
         </Card>
-        <Card title="Groups this month" sub="Select a group to drill down">
+        <Card title="Groups this month" sub="Select a group to see its statistics and devotees" actions={<button className="btn ghost sm" onClick={() => go('groups')}>All group statistics</button>}>
+          {!groups.length && <p className="small faint">No groups yet. <button className="linklike" onClick={() => go('groups')}>Create the first group</button> to see figures group by group.</p>}
           <div className="grp-table">
             {groupRows.map(({ g, a: ga, leader }) => (
-              <button key={g.id} className="grp-row" onClick={() => go('leader', { root: leader.id })}>
-                <div><b>{g.name}</b><div className="small faint">{api.displayName(leader)} · {ga.n} devotees</div></div>
+              <button key={g.id} className="grp-row" onClick={() => go('groups', { g: g.id })}>
+                <div><b>{g.name}</b><div className="small faint">{leader ? api.displayName(leader) + ' · ' : ''}{ga.n} devotees</div></div>
                 <div className="grp-bar"><div style={{ width: (ga.avgScore || 0) + '%' }} /><span>{fmt1(ga.avgScore)}</span></div>
                 <div className="small num">{fmtPct(ga.completion)} submitted</div>
               </button>
@@ -101,7 +105,7 @@ export function PresidentDashboard() {
 }
 
 // ---------- hierarchy ----------
-function TreeNode({ u, depth, stats, onMove }: { u: User; depth: number; stats: Map<string, { avg: number; today: string }>; onMove: (u: User) => void }) {
+function TreeNode({ u, depth, stats, onMove, onGroup }: { u: User; depth: number; stats: Map<string, { avg: number; today: string }>; onMove: (u: User) => void; onGroup: (u: User) => void }) {
   const { go, me } = useApp();
   const kids = api.children(u.id);
   const [open, setOpen] = useState(depth < 2);
@@ -115,12 +119,14 @@ function TreeNode({ u, depth, stats, onMove }: { u: User; depth: number; stats: 
         <button className="tname" onClick={() => (kids.length && u.id !== me.id ? go('leader', { root: u.id }) : u.id !== me.id ? go('devotee', { uid: u.id }) : go('dashboard'))}>
           <b>{api.displayName(u)}</b><span className="small faint">{u.initiatedName ? u.name + ' · ' : ''}{ROLE_LABEL[u.role === 'devotee' && kids.length ? 'leader' : u.role]}{kids.length ? ` · ${total} in line` : ''}</span>
         </button>
+        {api.groupById(u.groupId) && <span className="tag-g" title={u.groupPinned ? 'Placed in this group by hand' : 'Group'}>{api.groupById(u.groupId)!.name}{u.groupPinned ? ' (by hand)' : ''}</span>}
         <span className={'dot-s ' + (st?.today || 'missing')} title={st?.today === 'sub' ? 'Submitted today' : st?.today === 'draft' ? 'Draft today' : 'Not yet today'} />
         <span className="num small tavg">{st ? fmt0(st.avg) : '—'}</span>
         {u.id !== me.id && me.role === 'president' && <button className="btn ghost xs" onClick={() => onMove(u)}>Move</button>}
+        {me.role === 'president' && <button className="btn ghost xs" onClick={() => onGroup(u)}>Group</button>}
         {!u.active && <span className="pill p-missing">Inactive</span>}
       </div>
-      {open && kids.length > 0 && <ul>{kids.map(k => <TreeNode key={k.id} u={k} depth={depth + 1} stats={stats} onMove={onMove} />)}</ul>}
+      {open && kids.length > 0 && <ul>{kids.map(k => <TreeNode key={k.id} u={k} depth={depth + 1} stats={stats} onMove={onMove} onGroup={onGroup} />)}</ul>}
     </li>
   );
 }
@@ -145,8 +151,9 @@ export function MoveModal({ u, onClose }: { u: User; onClose: () => void }) {
 }
 
 export function HierarchyPage() {
-  const { me, today, rev } = useApp();
+  const { me, today, rev, go } = useApp();
   const [move, setMove] = useState<User | null>(null);
+  const [grp, setGrp] = useState<User | null>(null);
   const temple = api.templeById(me.templeId)!;
   const pres = api.userById(temple.presidentId)!;
   const members = [pres, ...api.descendants(pres.id)];
@@ -159,14 +166,16 @@ export function HierarchyPage() {
   const hist = api.db_().hier.filter(h => api.userById(h.uid)?.templeId === temple.id);
   return (
     <div className="page">
-      <PageHead eyebrow={temple.name} title="Congregation hierarchy" sub="Any depth is supported. Numbers show this month's average score; the dot shows today's submission." />
+      <PageHead eyebrow={temple.name} title="Congregation hierarchy" sub="Any depth is supported. Numbers show this month's average score; the dot shows today's submission. The tag shows each person's group."
+        actions={<button className="btn ghost sm" onClick={() => go('groups')}>Manage groups</button>} />
       <Card>
-        <ul className="tree"><TreeNode u={pres} depth={0} stats={stats} onMove={setMove} /></ul>
+        <ul className="tree"><TreeNode u={pres} depth={0} stats={stats} onMove={setMove} onGroup={setGrp} /></ul>
       </Card>
       <Card title="Assignment history">
         {hist.length ? <ul className="hist">{hist.map((h, i) => <li key={i}>{fmtStamp(h.at)}: <b>{api.userById(h.uid)?.name}</b> moved from {api.userById(h.from)?.name || '—'} to {api.userById(h.to)?.name} by {api.userById(h.by)?.name}</li>)}</ul> : <p className="faint">No changes yet.</p>}
       </Card>
       {move && <MoveModal u={move} onClose={() => setMove(null)} />}
+      {grp && <MemberGroupModal u={grp} onClose={() => setGrp(null)} />}
     </div>
   );
 }
@@ -311,7 +320,7 @@ function ReviewSignupModal({ r, approve, onClose }: { r: SignupRequest; approve:
 
 // ---------- temple settings ----------
 export function TemplePage() {
-  const { me, toast, rev } = useApp();
+  const { me, toast, rev, go } = useApp();
   const t = api.templeById(me.templeId)!;
   const [f, setF] = useState({ name: t.name, city: t.city, backfillDays: t.backfillDays, green: t.green, amber: t.amber, reminder: t.reminder, tz: t.tz });
   const groups = api.db_().groups.filter(g => g.templeId === t.id);
@@ -330,8 +339,9 @@ export function TemplePage() {
         </div>
         <div className="row end"><button className="btn primary" onClick={() => { if (f.amber >= f.green) { toast('“Partly achieved” must be lower than “Target achieved”', 'warn'); return; } api.updateTemple(me.id, t.id, f); toast('Temple settings saved'); }}>Save settings</button></div>
       </Card>
-      <Card title="Congregation groups">
-        <ul className="hist">{groups.map(g => <li key={g.id}><b>{g.name}</b> · led by {api.fullName(api.userById(g.leaderId))} · {api.db_().users.filter(u => u.groupId === g.id).length} members</li>)}</ul>
+      <Card title="Congregation groups" actions={<button className="btn ghost sm" onClick={() => go('groups')}>Manage groups</button>}>
+        {!groups.length && <p className="small faint">No groups yet.</p>}
+        <ul className="hist">{groups.map(g => <li key={g.id}><b>{g.name}</b> · led by {api.fullName(api.userById(g.leaderId))} · {api.groupMembers(g.id).length} members</li>)}</ul>
       </Card>
       {void rev}
     </div>
