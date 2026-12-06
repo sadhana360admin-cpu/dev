@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Entry, User, addDays, dayRange, diffDays, fmtDate, fmtDay, fmtMonth, fmtMonthShort, fmtTime, fromMin, monthEnd, monthStart, nextMonth, prevMonth, toMin, bedMin, weekStart, avg, sum, fmtStamp } from './core';
 import * as api from './api';
 import { summarize, streak, dayState, insights, trendLabel, Insight } from './stats';
 import { useApp, PageHead, Card, Kpi, RangeBar, RangeKey, rangeOf, fmt0, fmt1, fmtPct, fmtHrs, StatusPill, Seg, Empty, Denied, Lotus, Avatar } from './ui';
 import { LineChart, BarChart, Legend, Meters, Compare, Ring } from './charts';
 import { AnnouncementCard } from './announce';
+import { MANTRAS_PER_ROUND, fmtInt } from './chanting';
 
 const W_COLORS = ['var(--w1)', 'var(--w2)', 'var(--w3)', 'var(--w4)'];
 const W_NAMES = ['Before 10 AM', '10 AM–6 PM', '6–9 PM', 'After 9 PM'];
@@ -168,14 +169,26 @@ export function DashboardPage() {
   return <PersonalDashboard uid={me.id} own />;
 }
 
+/** Every round chanted on all submitted days, loaded separately because it reaches past the last 400 days. */
+function useLifetime(viewerId: string, uid: string, rev: number) {
+  const [v, setV] = useState<api.LifetimeChanting | 'error' | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.lifetimeChanting(viewerId, uid).then(x => { if (live) setV(x); }).catch(() => { if (live) setV('error'); });
+    return () => { live = false; };
+  }, [viewerId, uid, rev]);
+  return v;
+}
+
 export function PersonalDashboard({ uid, own }: { uid: string; own?: boolean }) {
-  const { me, today, rev } = useApp();
+  const { me, today, rev, go } = useApp();
   const user = api.userById(uid)!;
   const temple = api.templeById(user.templeId)!;
   const [rk, setRk] = useState<RangeKey>('month');
   const [custom, setCustom] = useState({ from: addDays(today, -29), to: today });
   const [gran, setGran] = useState<Gran>('day');
   const r = rangeOf(rk, today, custom);
+  const lifetime = useLifetime(me.id, uid, rev);
   let all: Entry[];
   try { all = api.getEntries(me.id, uid, addDays(today, -400), today); }
   catch (e) { return <Denied why={(e as Error).message} />; }
@@ -213,6 +226,9 @@ export function PersonalDashboard({ uid, own }: { uid: string; own?: boolean }) 
         <Kpi label="Today's score" value={te?.status === 'submitted' ? fmt1(te.score!.total) : te ? 'Draft' : '—'} unit={te?.status === 'submitted' ? '/100' : ''} note={te?.status === 'submitted' && te.score!.bonus ? `+${fmt1(te.score!.bonus)} additional` : !te ? 'Not yet submitted' : undefined} />
         <Kpi label="This month average" value={fmt1(cm.avgScore)} trend={trendLabel(cm.avgScore, pm.avgScore)} note=" vs last month" />
         <Kpi label="Last month average" value={fmt1(pm.avgScore)} note={`${pm.submitted} days submitted`} />
+        <Kpi label="Rounds chanted to date" value={lifetime === 'error' ? '—' : lifetime ? fmtInt(lifetime.rounds) : '…'}
+          note={lifetime === 'error' ? 'Not available right now' : lifetime ? <span id="lifetime-mantras">{fmtInt(lifetime.rounds * MANTRAS_PER_ROUND)} mahamantras{lifetime.first ? ` since ${fmtDate(lifetime.first, true)}` : ''}</span> : 'Counting…'}
+          onClick={() => go('mahamantra')} />
         <Kpi label="Rounds this month" value={cm.rounds} note={`${cm.submitted} days`} />
         <Kpi label="Average daily rounds" value={fmt1(s.avgRounds)} note={r.label} />
         <Kpi label="Chanting target reached" value={fmtPct(s.chantAch)} note={`${s.targetDays} of ${s.submitted} days`} />

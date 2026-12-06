@@ -779,3 +779,25 @@ export function profileCompletion(u: User): { pct: number; missing: string[] } {
   const done = items.filter(([, ok]) => ok).length;
   return { pct: Math.round((done / items.length) * 100), missing: items.filter(([, ok]) => !ok).map(([k]) => k) };
 }
+
+// ---------- chanting totals ----------
+export interface LifetimeChanting { rounds: number; days: number; first: string | null }
+/**
+ * Every round a devotee has chanted, from all their submitted days (imported past Sadhana included).
+ * Live mode asks the database, because the app only loads the last 400 days of records.
+ */
+export async function lifetimeChanting(viewerId: string, uid: string): Promise<LifetimeChanting> {
+  assertView(viewerId, uid, 'Read lifetime chanting');
+  if (isLive()) {
+    const r = await call<{ rounds: number | string; days: number | string; first: string | null } | null>('lifetime_chanting', { p_user: uid });
+    return { rounds: Number(r?.rounds ?? 0), days: Number(r?.days ?? 0), first: r?.first ?? null };
+  }
+  let rounds = 0, days = 0, first: string | null = null;
+  for (const k in db.entries) {
+    const e = db.entries[k];
+    if (e.uid !== uid || e.status !== 'submitted') continue;
+    rounds += e.r.reduce((a, b) => a + Math.max(0, Math.floor(Number(b) || 0)), 0); days++;
+    if (!first || e.date < first) first = e.date;
+  }
+  return { rounds, days, first };
+}

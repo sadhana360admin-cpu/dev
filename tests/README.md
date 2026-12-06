@@ -64,3 +64,14 @@ row-level security, removing a group). The browser test (15 checks), on a freshl
 ```bash
 tests/backend/reset-db.sh && npm run test:e2e:groups
 ```
+
+## Mahamantra guide, lifetime rounds and the chanting report
+
+`npm run test:backend` also runs `tests/backend/lifetime-chanting.test.mjs` (4 checks: every
+submitted day counts, including imported days older than 400 days; drafts don't; only people who
+may already see the devotee get a total). The browser test:
+
+```bash
+tests/backend/reset-db.sh
+npm run test:e2e:chanting    # 14 checks
+```
