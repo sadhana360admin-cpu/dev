@@ -625,3 +625,11 @@ details summary { cursor: pointer; font-weight: 600; color: var(--saffron-ink); 
 .ch-sec.empty .ch-n { background: var(--surface-2); color: var(--ink-2); font-weight: 400; }
 .ch-chev { width: 1em; color: var(--ink-2); }
 .ch-tbl .pill { margin-left: 6px; }
+
+/* Temple coordinators */
+.coord-tag { margin-left: 6px; white-space: nowrap; }
+.coord-powers { margin: 0; padding-left: 18px; line-height: 1.8; }
+
+.coord-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line, rgba(0,0,0,.08)); }
+.coord-row:last-child { border-bottom: 0; }
+.coord-row .who { display: flex; align-items: center; gap: 10px; }

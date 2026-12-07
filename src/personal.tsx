@@ -59,7 +59,7 @@ export function HomePage() {
           <Kpi label="Rounds this month" value={ms.rounds} note={`${fmt1(ms.avgRounds)} a day`} onClick={() => go('dashboard')} />
         </div>
         {team.length > 0 && (
-          <Card title="Your congregation today" actions={<button className="btn ghost sm" onClick={() => go(me.role === 'president' ? 'president' : 'leader')}>Open dashboard</button>}>
+          <Card title="Your congregation today" actions={<button className="btn ghost sm" onClick={() => go(api.managesTemple(me) ? 'president' : 'leader')}>Open dashboard</button>}>
             <div className="team-today"><b>{teamSub}</b> of {team.length} devotees have submitted today.<div className="bar"><div style={{ width: (teamSub / team.length) * 100 + '%' }} /></div></div>
           </Card>
         )}

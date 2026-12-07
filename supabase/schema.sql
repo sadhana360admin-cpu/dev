@@ -402,12 +402,24 @@ create table audit_logs (
   action      text not null,
   target      text,
   outcome     text not null default 'ok' check (outcome in ('ok', 'denied')),
-  detail      jsonb
+  detail      jsonb,
+  as_coordinator boolean not null default false   -- done by a temple coordinator (not the president)
 );
 create index on audit_logs (temple_id, at desc);
 -- Append-only.
 create rule audit_no_update as on update to audit_logs do instead nothing;
 create rule audit_no_delete as on delete to audit_logs do instead nothing;
+
+-- Temple coordinators: devotees or leaders the temple president has chosen to share the
+-- president's day-to-day admin work (approving sign-ups, people, groups, announcements, reports,
+-- importing past Sadhana). Only the president appoints or removes them (set_coordinator).
+create table temple_coordinators (
+  temple_id   uuid not null references temples(id) on delete cascade,
+  user_id     uuid not null references users(id) on delete cascade,
+  granted_by  uuid references users(id),
+  granted_at  timestamptz not null default now(),
+  primary key (temple_id, user_id)
+);
 
 -- ============================================================================
 -- Access helpers (SECURITY DEFINER so policies can read hierarchy without recursion)
@@ -416,6 +428,20 @@ create or replace function has_role(r role_code, t uuid default null) returns bo
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from user_roles ur join users u on u.id = ur.user_id
                  where ur.user_id = auth.uid() and u.is_active and ur.role = r and (t is null or ur.temple_id = t));
+$$;
+
+-- Is the signed-in person an active temple coordinator of temple t (and still a member of it)?
+create or replace function is_coordinator(t uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select t is not null and exists (
+    select 1 from temple_coordinators c join users u on u.id = c.user_id join devotee_profiles p on p.user_id = c.user_id
+     where c.user_id = auth.uid() and c.temple_id = t and u.is_active and u.approval = 'approved' and p.temple_id = t);
+$$;
+
+-- The temple president or one of the temple's coordinators: the people who run the temple's admin work.
+create or replace function can_manage_temple(t uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select t is not null and (has_role('temple_president', t) or is_coordinator(t));
 $$;
 
 create or replace function my_temple() returns uuid
@@ -450,6 +476,7 @@ language sql stable security definer set search_path = public as $$
       and (select temple_id from devotee_profiles where user_id = target) = my_temple()
       and (
         exists (select 1 from temples t where t.id = my_temple() and t.president_id = auth.uid())
+        or is_coordinator(my_temple())
         or reports_to(target, auth.uid())
       )
     )
@@ -664,21 +691,25 @@ create policy grants_create on support_access_grants for insert with check (
   has_role('temple_president', (select temple_id from devotee_profiles where user_id = devotee_id)) and approved_by = auth.uid());
 
 create policy audit_read on audit_logs for select using (has_role('platform_admin') or has_role('temple_president', temple_id));
+
+-- Everyone in the temple may see who its coordinators are. Changes go through set_coordinator() only.
+alter table temple_coordinators enable row level security;
+create policy coordinators_read on temple_coordinators for select using (temple_id = my_temple() or has_role('platform_admin'));
 -- Inserts into audit_logs happen only from SECURITY DEFINER functions and triggers (no insert policy for clients).
 
--- Announcements: every member of the temple reads them. Only the temple's president, senior
--- leaders and leaders may post; the author or the president may edit or remove one.
+-- Announcements: every member of the temple reads them. Only the temple's president, coordinators,
+-- senior leaders and leaders may post; the author, the president or a coordinator may edit or remove one.
 create or replace function can_announce(p_temple uuid) returns boolean
 language sql stable security definer set search_path = public as $$
-  select p_temple is not null and (has_role('temple_president', p_temple) or has_role('senior_leader', p_temple) or has_role('leader', p_temple));
+  select p_temple is not null and (has_role('temple_president', p_temple) or is_coordinator(p_temple) or has_role('senior_leader', p_temple) or has_role('leader', p_temple));
 $$;
 create policy announcements_read   on announcements for select using (temple_id = my_temple() and exists (select 1 from users where id = auth.uid() and is_active));
 create policy announcements_post   on announcements for insert with check (author_id = auth.uid() and temple_id = my_temple() and can_announce(temple_id));
 create policy announcements_edit   on announcements for update
-  using ((author_id = auth.uid() and can_announce(temple_id)) or has_role('temple_president', temple_id))
-  with check (temple_id = my_temple() and ((author_id = auth.uid() and can_announce(temple_id)) or has_role('temple_president', temple_id)));
+  using ((author_id = auth.uid() and can_announce(temple_id)) or can_manage_temple(temple_id))
+  with check (temple_id = my_temple() and ((author_id = auth.uid() and can_announce(temple_id)) or can_manage_temple(temple_id)));
 create policy announcements_remove on announcements for delete
-  using ((author_id = auth.uid() and can_announce(temple_id)) or has_role('temple_president', temple_id));
+  using ((author_id = auth.uid() and can_announce(temple_id)) or can_manage_temple(temple_id));
 
 -- ============================================================================
 -- Invitations (accounts are created when an invited person first signs in)
@@ -715,7 +746,7 @@ create index on invites (temple_id, created_at desc);
 
 alter table invites enable row level security;
 create policy invites_read on invites for select using (
-  created_by = auth.uid() or has_role('platform_admin') or has_role('temple_president', temple_id));
+  created_by = auth.uid() or has_role('platform_admin') or can_manage_temple(temple_id));
 -- All writes to invites go through create_invite(), review_invite(), create_temple() and claim_invite().
 
 -- Past Sadhana imported by a temple president for someone who has not signed in yet.
@@ -730,7 +761,7 @@ create table pending_imports (
 );
 alter table pending_imports enable row level security;
 create policy pending_imports_read on pending_imports for select using (
-  exists (select 1 from invites i where i.id = invite_id and has_role('temple_president', i.temple_id)));
+  exists (select 1 from invites i where i.id = invite_id and can_manage_temple(i.temple_id)));
 -- All writes go through import_sadhana() and the claim trigger below.
 
 -- The roles lookup table is readable by signed-in people only.
@@ -747,8 +778,11 @@ $$;
 
 create or replace function _audit(p_action text, p_target text, p_detail text, p_temple uuid default null, p_outcome text default 'ok') returns void
 language sql security definer set search_path = public as $$
-  insert into audit_logs(actor_id, temple_id, action, target, outcome, detail)
-  values (auth.uid(), coalesce(p_temple, my_temple()), p_action, p_target, p_outcome, to_jsonb(p_detail));
+  -- Actions by a temple coordinator are marked, so the president can see who did what on their behalf.
+  insert into audit_logs(actor_id, temple_id, action, target, outcome, detail, as_coordinator)
+  select auth.uid(), x.t, p_action, p_target, p_outcome, to_jsonb(p_detail),
+         coalesce(is_coordinator(x.t) and not has_role('temple_president', x.t) and not has_role('platform_admin'), false)
+    from (select coalesce(p_temple, my_temple()) as t) x;
 $$;
 
 create or replace function _deny(p_action text, p_target text, p_message text, p_temple uuid default null) returns text
@@ -781,9 +815,26 @@ language sql stable security definer set search_path = public as $$
   select temple_id from devotee_profiles where user_id = p_user;
 $$;
 
+-- The temple's admin work: a platform administrator, the temple president or a temple coordinator.
 create or replace function _is_temple_admin(p_temple uuid) returns boolean
 language sql stable security definer set search_path = public as $$
+  select has_role('platform_admin') or can_manage_temple(p_temple);
+$$;
+
+-- President-only work (temple settings, scoring rules, appointing coordinators): the temple
+-- president or a platform administrator, never a coordinator.
+create or replace function _is_temple_head(p_temple uuid) returns boolean
+language sql stable security definer set search_path = public as $$
   select has_role('platform_admin') or (p_temple is not null and has_role('temple_president', p_temple));
+$$;
+
+-- A coordinator may not deactivate, reset the PIN of, or move the temple president, nor
+-- deactivate or reset the PIN of another coordinator (p_with_coordinators).
+create or replace function _shielded(p_user uuid, p_temple uuid, p_with_coordinators boolean default true) returns boolean
+language sql stable security definer set search_path = public as $$
+  select not _is_temple_head(p_temple) and (
+    exists (select 1 from temples where id = p_temple and president_id = p_user)
+    or (p_with_coordinators and exists (select 1 from temple_coordinators where temple_id = p_temple and user_id = p_user)));
 $$;
 
 -- Sign-up requests waiting for the signed-in temple president (or any, for an administrator).
@@ -941,7 +992,7 @@ language sql stable set search_path = public as $$
         'proposed', c.proposed, 'status', c.status, 'reviewer', c.reviewer_id, 'reviewedAt', _ts(c.reviewed_at), 'note', c.review_note) order by c.created_at desc)
       from correction_requests c join daily_sadhana d on d.id = c.sadhana_id), '[]'::jsonb),
     'audit', coalesce((select jsonb_agg(jsonb_build_object('id', a.id, 'at', _ts(a.at), 'actor', coalesce(a.actor_id::text, ''), 'action', a.action,
-        'target', coalesce(a.target, ''), 'outcome', a.outcome, 'detail', coalesce(a.detail #>> '{}', '')) order by a.at desc)
+        'target', coalesce(a.target, ''), 'outcome', a.outcome, 'detail', coalesce(a.detail #>> '{}', ''), 'coord', a.as_coordinator) order by a.at desc)
       from (select * from audit_logs order by at desc limit 400) a), '[]'::jsonb),
     'hier', coalesce((select jsonb_agg(jsonb_build_object('uid', x.devotee_id, 'from', x.prev_leader, 'to', x.leader_id, 'at', _ts(x.valid_from), 'by', coalesce(x.created_by::text, '')) order by x.valid_from desc)
       from (select h.*, lag(h.leader_id) over (partition by h.devotee_id order by h.valid_from) as prev_leader,
@@ -953,7 +1004,9 @@ language sql stable set search_path = public as $$
         'role', i.role, 'claimed', i.claimed_at is not null) order by i.created_at desc) from invites i), '[]'::jsonb),
     'grants', coalesce((select jsonb_agg(jsonb_build_object('id', g.id, 'adminId', g.admin_id, 'uid', g.devotee_id, 'reason', g.reason,
         'at', _ts(g.created_at), 'until', _ts(g.expires_at), 'approvedBy', g.approved_by)) from support_access_grants g), '[]'::jsonb),
-    'signups', _signup_requests()
+    'signups', _signup_requests(),
+    'coordinators', coalesce((select jsonb_agg(jsonb_build_object('templeId', c.temple_id, 'uid', c.user_id, 'by', c.granted_by, 'at', _ts(c.granted_at)) order by c.granted_at)
+      from temple_coordinators c), '[]'::jsonb)
   );
 $$;
 
@@ -1060,8 +1113,8 @@ begin
   select * into c from correction_requests where id = p_request and status = 'pending' for update;
   if not found then raise exception 'Request not found or already reviewed'; end if;
   select * into d from daily_sadhana where id = c.sadhana_id for update;
-  if auth.uid() = d.devotee_id or not (coalesce(_leader_of(d.devotee_id) = auth.uid(), false) or has_role('temple_president', d.temple_id)) then
-    return _deny('correction.review', p_request::text, 'Only the reporting leader or temple president can review this request.', d.temple_id);
+  if auth.uid() = d.devotee_id or not (coalesce(_leader_of(d.devotee_id) = auth.uid(), false) or can_manage_temple(d.temple_id)) then
+    return _deny('correction.review', p_request::text, 'Only the reporting leader, temple president or a temple coordinator can review this request.', d.temple_id);
   end if;
   if p_approve then
     pr := c.proposed;
@@ -1155,7 +1208,7 @@ declare me uuid := auth.uid(); lead uuid := (p_invite ->> 'leaderId')::uuid; t u
 begin
   t := _temple_of(lead);
   if t is null then raise exception 'Choose a reporting leader in a temple.'; end if;
-  pres := has_role('temple_president', t);
+  pres := can_manage_temple(t);
   if not (pres or lead = me or coalesce(can_view_devotee(lead) and t = my_temple(), false)) then
     return _deny('invite.create', coalesce(p_invite ->> 'email', p_invite ->> 'mobile'), 'You can only invite into your own hierarchy.');
   end if;
@@ -1195,6 +1248,9 @@ begin
   if not _is_temple_admin(t) then
     return _deny('hierarchy.reassign', p_devotee::text, 'Only the temple president or a platform administrator can do this.', t);
   end if;
+  if _shielded(p_devotee, t, false) then
+    return _deny('hierarchy.reassign', p_devotee::text, 'A temple coordinator cannot move the temple president.', t);
+  end if;
   if p_leader = p_devotee or reports_to(p_leader, p_devotee) then
     raise exception 'Circular reporting: % already reports (directly or indirectly) to %.', _name(p_leader), _name(p_devotee);
   end if;
@@ -1219,6 +1275,9 @@ begin
   if not _is_temple_admin(t) or p_user = auth.uid() then
     return _deny('user.activate', p_user::text, 'Only the temple president or a platform administrator can do this.', t);
   end if;
+  if _shielded(p_user, t) then
+    return _deny('user.activate', p_user::text, 'A temple coordinator cannot deactivate the temple president or another coordinator.', t);
+  end if;
   update users set is_active = p_active where id = p_user;
   perform _audit(case when p_active then 'user.activate' else 'user.deactivate' end, p_user::text, _name(p_user), t);
   return null;
@@ -1231,7 +1290,7 @@ create or replace function add_rule_version(p_rule jsonb) returns text
 language plpgsql security definer set search_path = public as $$
 declare t uuid := (p_rule ->> 'templeId')::uuid; rid uuid; eff date := (p_rule ->> 'effectiveFrom')::date;
 begin
-  if not _is_temple_admin(t) then
+  if not _is_temple_head(t) then
     return _deny('scoring_rule.create', t::text, 'Only the temple president or a platform administrator can do this.', t);
   end if;
   select id into rid from sadhana_scoring_rules where temple_id = t;
@@ -1254,7 +1313,7 @@ end $$;
 create or replace function update_temple(p_id uuid, p_patch jsonb) returns text
 language plpgsql security definer set search_path = public as $$
 begin
-  if not _is_temple_admin(p_id) then
+  if not _is_temple_head(p_id) then
     return _deny('temple.update', p_id::text, 'Only the temple president or a platform administrator can do this.', p_id);
   end if;
   if p_patch ? 'active' and not has_role('platform_admin') then raise exception 'Only a platform administrator can activate or deactivate a temple.'; end if;
@@ -1372,8 +1431,8 @@ begin
     end if;
     t := inv.temple_id;
   end if;
-  if t is null or not has_role('temple_president', t) then
-    return to_jsonb(_deny('sadhana.import', p_target::text, 'Only the temple president can import past Sadhana for this devotee.', t));
+  if t is null or not can_manage_temple(t) then
+    return to_jsonb(_deny('sadhana.import', p_target::text, 'Only the temple president or a temple coordinator can import past Sadhana for this devotee.', t));
   end if;
   select (now() at time zone time_zone)::date into today from temples where id = t;
   if d_last > today then raise exception 'Future dates cannot be imported (%).', d_last; end if;
@@ -1557,6 +1616,9 @@ begin
   if p_user = auth.uid() then return set_my_pin(p_pin); end if;
   if not _is_temple_admin(t) or exists (select 1 from user_roles where user_id = p_user and role = 'platform_admin') then
     return _deny('pin.reset', p_user::text, 'Only the temple president or a platform administrator can do this.', t);
+  end if;
+  if _shielded(p_user, t) then
+    return _deny('pin.reset', p_user::text, 'A temple coordinator cannot set the PIN of the temple president or another coordinator.', t);
   end if;
   if problem is not null then return problem; end if;
   if (select norm_mobile(mobile) from users where id = p_user) is null then
@@ -1747,7 +1809,7 @@ begin
   if length(btrim(coalesce(p_body, ''))) = 0 then raise exception 'Please write the announcement.'; end if;
   if p_id is null then
     if not coalesce(can_announce(t), false) then
-      return _deny('announcement.post', coalesce(t::text, ''), 'Only the temple president, senior leaders and leaders can post announcements.');
+      return _deny('announcement.post', coalesce(t::text, ''), 'Only the temple president, coordinators, senior leaders and leaders can post announcements.');
     end if;
     insert into announcements(temple_id, author_id, title, body, important)
       values (t, me, btrim(p_title), btrim(p_body), coalesce(p_important, false)) returning id into new_id;
@@ -1755,7 +1817,7 @@ begin
     perform _audit('announcement.post', new_id::text, btrim(p_title), t);
   else
     update announcements a set title = btrim(p_title), body = btrim(p_body), important = coalesce(p_important, false)
-     where a.id = p_id and a.temple_id = t and ((a.author_id = me and can_announce(t)) or has_role('temple_president', t));
+     where a.id = p_id and a.temple_id = t and ((a.author_id = me and can_announce(t)) or can_manage_temple(t));
     get diagnostics n = row_count;
     if n = 0 then return _deny('announcement.edit', p_id::text, 'You can only edit your own announcements.'); end if;
     perform _audit('announcement.edit', p_id::text, btrim(p_title), t);
@@ -1768,7 +1830,7 @@ language plpgsql security definer set search_path = public as $$
 declare me uuid := auth.uid(); t uuid := my_temple(); n int;
 begin
   delete from announcements a
-   where a.id = p_id and a.temple_id = t and ((a.author_id = me and can_announce(t)) or has_role('temple_president', t));
+   where a.id = p_id and a.temple_id = t and ((a.author_id = me and can_announce(t)) or can_manage_temple(t));
   get diagnostics n = row_count;
   if n = 0 then return _deny('announcement.delete', p_id::text, 'You can only remove your own announcements.'); end if;
   perform _audit('announcement.delete', p_id::text, 'Removed');
@@ -1979,7 +2041,7 @@ begin
       end if;
     elsif (new.requested_temple_id, new.temple_id) is distinct from (old.requested_temple_id, old.temple_id) then
       raise exception 'Temple membership can only be changed by the temple president.';
-    elsif (new.group_id, new.group_pinned) is distinct from (old.group_id, old.group_pinned) and not has_role('temple_president', old.temple_id) then
+    elsif (new.group_id, new.group_pinned) is distinct from (old.group_id, old.group_pinned) and not can_manage_temple(old.temple_id) then
       raise exception 'Congregation groups can only be changed by the temple president.';
     end if;
   end if;
@@ -2108,6 +2170,48 @@ end $$;
 revoke execute on function _group_for(uuid), _regroup(uuid) from public, anon, authenticated;
 revoke execute on function save_group(uuid, uuid, text, uuid), delete_group(uuid), set_member_group(uuid, uuid) from public, anon;
 grant execute on function save_group(uuid, uuid, text, uuid), delete_group(uuid), set_member_group(uuid, uuid) to authenticated;
+
+-- ============================================================================
+-- Temple coordinators (7 Dec 2026)
+-- ============================================================================
+-- The temple president appoints (p_on true) or removes (p_on false) a temple coordinator: any
+-- active member of the temple. Coordinators share the president's admin work (see
+-- _is_temple_admin and can_manage_temple); every action they take is marked in the audit log.
+-- Only the president (or a platform administrator) can do this. Returns null, or why not.
+create or replace function set_coordinator(p_user uuid, p_on boolean) returns text
+language plpgsql security definer set search_path = public as $$
+declare t uuid := _temple_of(p_user); tname text; n int;
+begin
+  if auth.uid() is null then raise exception 'Not signed in'; end if;
+  if t is null or not _is_temple_head(t) then
+    return _deny('coordinator.set', p_user::text, 'Only the temple president can appoint or remove temple coordinators.', t);
+  end if;
+  select name into tname from temples where id = t;
+  if p_on then
+    if exists (select 1 from temples where id = t and president_id = p_user) then
+      return 'The temple president already has every coordinator power.';
+    end if;
+    if not exists (select 1 from users where id = p_user and is_active and approval = 'approved') then
+      return 'Only an active, approved member of this temple can be a temple coordinator.';
+    end if;
+    insert into temple_coordinators(temple_id, user_id, granted_by) values (t, p_user, auth.uid()) on conflict do nothing;
+    get diagnostics n = row_count;
+    if n = 0 then return null; end if;
+    perform _notify(p_user, 'assignment', format('%s made you a temple coordinator of %s. You can now help with approvals, devotee management, groups, announcements and reports.', coalesce(_name(auth.uid()), 'The temple president'), tname), 'president');
+    perform _audit('coordinator.appoint', p_user::text, format('Made %s a temple coordinator', _name(p_user)), t);
+  else
+    delete from temple_coordinators where temple_id = t and user_id = p_user;
+    get diagnostics n = row_count;
+    if n = 0 then return null; end if;
+    perform _notify(p_user, 'assignment', format('You are no longer a temple coordinator of %s.', tname), 'home');
+    perform _audit('coordinator.remove', p_user::text, format('%s is no longer a temple coordinator', _name(p_user)), t);
+  end if;
+  return null;
+end $$;
+
+revoke execute on function set_coordinator(uuid, boolean), _is_temple_head(uuid), _shielded(uuid, uuid, boolean) from public, anon;
+revoke execute on function _is_temple_head(uuid), _shielded(uuid, uuid, boolean) from authenticated;
+grant execute on function set_coordinator(uuid, boolean), is_coordinator(uuid), can_manage_temple(uuid) to authenticated;
 
 commit;
 

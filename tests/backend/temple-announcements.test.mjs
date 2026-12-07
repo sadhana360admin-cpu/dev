@@ -95,7 +95,7 @@ test('senior leaders and the president can post too', async () => {
 });
 
 test('a devotee cannot post, through the app or the table', async () => {
-  assert.match(await post(devotee, 'Not allowed'), /Only the temple president, senior leaders and leaders/);
+  assert.match(await post(devotee, 'Not allowed'), /Only the temple president, coordinators, senior leaders and leaders/);
   const s = await devotee.snap();
   await assert.rejects(asUser(s.me, c => c.query(`insert into announcements(temple_id, author_id, title, body) values ($1, $2, 'Sneaky', 'x')`, [s.temples[0].id, s.me])),
     /row-level security/, 'row-level security blocks a direct insert');

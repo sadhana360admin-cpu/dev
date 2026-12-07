@@ -62,7 +62,7 @@ export function ImportPage() {
   const existing = (d: string) => targetKind === 'user' && !!targetId && !!api.db_().entries[`${targetId}|${d}`];
   const chosen = days.filter(d => !skip.has(d.date) && !existing(d.date) && d.date <= todayISO());
 
-  if (me.role !== 'president') return <div className="page"><Denied why="Only the temple president can import past Sadhana." /></div>;
+  if (!api.managesTemple(me)) return <div className="page"><Denied why="Only the temple president or a temple coordinator can import past Sadhana." /></div>;
 
   const pickBest = (p: ParsedSheet) => setTarget(bestMatch(p, targets));
   const choose = (p: ParsedSheet[], i: number) => {
