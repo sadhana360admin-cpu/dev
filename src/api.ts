@@ -29,7 +29,7 @@ function load(): DB {
   } catch { /* storage unavailable: run in memory */ }
   return seed();
 }
-const emptyDB = (): DB => ({ version: 4, seededOn: todayISO(), temples: [], users: [], groups: [], rules: [], entries: {}, feedback: [], notifs: [], corrections: [], audit: [], hier: [], invites: [], grants: [], announcements: [], signups: [] });
+const emptyDB = (): DB => ({ version: 4, seededOn: todayISO(), temples: [], users: [], groups: [], rules: [], entries: {}, feedback: [], notifs: [], corrections: [], audit: [], hier: [], invites: [], grants: [], announcements: [], signups: [], coordinators: [] });
 db = isLive() ? emptyDB() : load();
 let saveTimer: number | undefined;
 function persist() {
@@ -83,7 +83,8 @@ export function raw(): DB { return db; } // used only by the demo guide to show 
 export class AccessDenied extends Refused {}
 
 function audit(actor: string, action: string, target: string, detail: string, outcome: 'ok' | 'denied' = 'ok') {
-  db.audit.unshift({ id: uidGen('au'), at: nowStamp(), actor, action, target, outcome, detail });
+  const a = userById(actor);
+  db.audit.unshift({ id: uidGen('au'), at: nowStamp(), actor, action, target, outcome, detail, coord: isCoordinator(a) && a?.role !== 'president' });
   if (db.audit.length > 400) db.audit.length = 400;
 }
 
@@ -114,6 +115,46 @@ export function chain(uid: string): User[] {
   while (u && !seen.has(u.id)) { seen.add(u.id); out.push(u); u = userById(u.leaderId); }
   return out;
 }
+// ---------- temple coordinators ----------
+/** Members the temple president chose to share the temple's admin work (the database keeps the real list). */
+export const coordinatorsOf = (templeId: string | null | undefined) => (db.coordinators || []).filter(c => c.templeId === templeId);
+/** Is `u` an active temple coordinator of their own temple? */
+export const isCoordinator = (u?: User) => !!u && u.active && !!u.templeId && u.approval !== 'pending' && coordinatorsOf(u.templeId).some(c => c.uid === u.id);
+/** The temple president or a temple coordinator: the people who run their temple's admin work. */
+export const managesTemple = (u?: User) => !!u && !!u.templeId && (u.role === 'president' || isCoordinator(u));
+/** Appoint (on) or remove a temple coordinator. Only the temple president can do this. */
+export function setCoordinator(viewerId: string, uid: string, on: boolean): Promise<void> {
+  const v = userById(viewerId), u = userById(uid);
+  if (!u) throw new Error('Unknown user');
+  if (!(v?.role === 'president' && v.templeId === u.templeId)) {
+    audit(viewerId, 'coordinator.set', uid, 'Not the temple president', 'denied'); persist();
+    throw new AccessDenied('Only the temple president can appoint or remove temple coordinators.');
+  }
+  const has = coordinatorsOf(u.templeId).some(c => c.uid === uid);
+  if (on) {
+    if (u.role === 'president') throw new Error('The temple president already has every coordinator power.');
+    if (!u.active || u.approval === 'pending') throw new Error('Only an active, approved member of this temple can be a temple coordinator.');
+    if (has) return Promise.resolve();
+    db.coordinators = [...(db.coordinators || []), { templeId: u.templeId!, uid, by: viewerId, at: nowStamp() }];
+    if (!isLive()) notify(uid, 'assignment', `${displayName(v)} made you a temple coordinator of ${templeById(u.templeId)?.name}. You can now help with approvals, devotee management, groups, announcements and reports.`, 'president');
+    audit(viewerId, 'coordinator.appoint', uid, `Made ${u.name} a temple coordinator`);
+  } else {
+    if (!has) return Promise.resolve();
+    db.coordinators = (db.coordinators || []).filter(c => !(c.uid === uid && c.templeId === u.templeId));
+    if (!isLive()) notify(uid, 'assignment', `You are no longer a temple coordinator of ${templeById(u.templeId)?.name}.`, 'home');
+    audit(viewerId, 'coordinator.remove', uid, `${u.name} is no longer a temple coordinator`);
+  }
+  persist();
+  return remote('set_coordinator', { p_user: uid, p_on: on });
+}
+/** What the temple's coordinators did, newest first (temple president only). */
+export function coordinatorActivity(viewerId: string) {
+  const v = userById(viewerId);
+  if (v?.role !== 'president') return [];
+  const ids = new Set(db.users.filter(u => u.templeId === v.templeId).map(u => u.id));
+  return db.audit.filter(a => a.coord && ids.has(a.actor));
+}
+
 export const isLeaderish = (u: User) => u.role === 'leader' || u.role === 'senior' || u.role === 'president' || children(u.id).length > 0;
 
 function activeGrant(adminId: string, uid: string) {
@@ -129,6 +170,7 @@ export function canView(viewerId: string, targetId: string): { ok: boolean; why:
   if (v.role === 'admin') return activeGrant(v.id, t.id) ? { ok: true, why: 'Authorized support access' } : { ok: false, why: 'Administrators need an approved support-access grant to see individual Sadhana data' };
   if (v.templeId !== t.templeId) return { ok: false, why: 'Different temple: data is isolated per temple' };
   if (v.role === 'president' && db.temples.find(x => x.id === v.templeId)?.presidentId === v.id) return { ok: true, why: 'Temple president' };
+  if (isCoordinator(v)) return { ok: true, why: 'Temple coordinator' };
   if (descendants(v.id).some(d => d.id === t.id)) return { ok: true, why: 'In your reporting hierarchy' };
   return { ok: false, why: 'Not in your reporting hierarchy' };
 }
@@ -148,7 +190,7 @@ export function visibleDevotees(viewerId: string): User[] {
   const v = userById(viewerId);
   if (!v) return [];
   if (v.role === 'admin') return [];
-  if (v.role === 'president') return db.users.filter(u => u.templeId === v.templeId && u.id !== v.id && u.role !== 'admin');
+  if (managesTemple(v)) return db.users.filter(u => u.templeId === v.templeId && u.id !== v.id && u.role !== 'admin');
   return descendants(v.id);
 }
 
@@ -257,15 +299,15 @@ export function requestCorrection(viewerId: string, uid: string, date: string, r
   return c;
 }
 export function correctionsFor(viewerId: string): Correction[] {
-  return db.corrections.filter(c => c.uid === viewerId || (canView(viewerId, c.uid).ok && (userById(c.uid)?.leaderId === viewerId || userById(viewerId)?.role === 'president')));
+  return db.corrections.filter(c => c.uid === viewerId || (canView(viewerId, c.uid).ok && (userById(c.uid)?.leaderId === viewerId || managesTemple(userById(viewerId)))));
 }
 export function reviewCorrection(viewerId: string, id: string, approve: boolean, note: string) {
   const c = db.corrections.find(x => x.id === id);
   if (!c) throw new Error('Not found');
   const reviewer = userById(viewerId);
   const owner = userById(c.uid);
-  const allowed = !!reviewer && !!owner && viewerId !== c.uid && canView(viewerId, c.uid).ok && (owner.leaderId === viewerId || reviewer.role === 'president');
-  if (!allowed) { audit(viewerId, 'correction.review', id, 'Not authorized to review', 'denied'); persist(); throw new AccessDenied('Only the reporting leader or temple president can review this request.'); }
+  const allowed = !!reviewer && !!owner && viewerId !== c.uid && canView(viewerId, c.uid).ok && (owner.leaderId === viewerId || managesTemple(reviewer));
+  if (!allowed) { audit(viewerId, 'correction.review', id, 'Not authorized to review', 'denied'); persist(); throw new AccessDenied('Only the reporting leader, temple president or a temple coordinator can review this request.'); }
   c.status = approve ? 'approved' : 'rejected'; c.reviewer = viewerId; c.reviewedAt = nowStamp(); c.note = note;
   if (approve) {
     const k = ekey(c.uid, c.date);
@@ -314,11 +356,11 @@ export function sendFeedback(viewerId: string, to: string, text: string, kind: '
 }
 
 // ---------- temple announcements ----------
-/** Only the temple president, senior leaders and leaders may post. Everyone else in the temple reads them. */
-export const canAnnounce = (u?: User) => !!u && u.active && !!u.templeId && (u.role === 'president' || u.role === 'senior' || u.role === 'leader');
-/** May `u` edit or remove this announcement? Its author, or the temple president. */
+/** Only the temple president, temple coordinators, senior leaders and leaders may post. Everyone else in the temple reads them. */
+export const canAnnounce = (u?: User) => !!u && u.active && !!u.templeId && (u.role === 'president' || isCoordinator(u) || u.role === 'senior' || u.role === 'leader');
+/** May `u` edit or remove this announcement? Its author, the temple president or a temple coordinator. */
 export const canManageAnnouncement = (u: User | undefined, a: Announcement) =>
-  !!u && u.templeId === a.templeId && ((a.author === u.id && canAnnounce(u)) || (u.role === 'president' && templeById(u.templeId)?.presidentId === u.id));
+  !!u && u.templeId === a.templeId && ((a.author === u.id && canAnnounce(u)) || (u.role === 'president' && templeById(u.templeId)?.presidentId === u.id) || isCoordinator(u));
 /** The viewer's temple announcements, important ones first, then newest first. */
 export function announcements(viewerId: string): Announcement[] {
   const v = userById(viewerId);
@@ -337,7 +379,7 @@ export function saveAnnouncement(viewerId: string, input: { id?: string; title: 
     Object.assign(a, { title, text, important: input.important, edited: nowStamp() });
     audit(viewerId, 'announcement.edit', a.id, title);
   } else {
-    if (!v || !canAnnounce(v)) { audit(viewerId, 'announcement.post', String(v?.templeId), 'Not a leader', 'denied'); persist(); throw new AccessDenied('Only the temple president, senior leaders and leaders can post announcements.'); }
+    if (!v || !canAnnounce(v)) { audit(viewerId, 'announcement.post', String(v?.templeId), 'Not a leader', 'denied'); persist(); throw new AccessDenied('Only the temple president, coordinators, senior leaders and leaders can post announcements.'); }
     const a: Announcement = { id: uidGen('a'), templeId: v.templeId!, author: v.id, title, text, important: input.important, at: nowStamp() };
     db.announcements.push(a);
     if (!isLive()) db.users.filter(u => u.templeId === v.templeId && u.id !== v.id && u.active)
@@ -366,18 +408,31 @@ export function updatePrefs(viewerId: string, prefs: Partial<User['prefs']>) {
   remote('update_prefs', { p_prefs: prefs }, false).catch(() => undefined);
 }
 
-function assertTempleAdmin(viewerId: string, templeId: string | null) {
+/** Temple admin work: a platform administrator, the temple president or (unless presidentOnly) a temple coordinator. */
+function assertTempleAdmin(viewerId: string, templeId: string | null, presidentOnly = false) {
   const v = userById(viewerId);
   if (v?.role === 'admin') return;
   if (v?.role === 'president' && v.templeId === templeId) return;
+  if (!presidentOnly && isCoordinator(v) && v!.templeId === templeId) return;
   audit(viewerId, 'admin.action', String(templeId), 'Not authorized', 'denied'); persist();
   throw new AccessDenied('Only the temple president or a platform administrator can do this.');
+}
+/** A coordinator cannot deactivate, reset the PIN of, or move the temple president, nor deactivate or reset the PIN of another coordinator. */
+function assertNotShielded(viewerId: string, uid: string, what: string, withCoordinators = true) {
+  const v = userById(viewerId), u = userById(uid);
+  if (!u || v?.role === 'admin' || v?.role === 'president') return;
+  const isPres = templeById(u.templeId)?.presidentId === u.id || u.role === 'president';
+  if (isPres || (withCoordinators && isCoordinator(u))) {
+    audit(viewerId, 'admin.action', uid, 'Coordinator cannot act on the president or another coordinator', 'denied'); persist();
+    throw new AccessDenied(`A temple coordinator cannot ${what} ${isPres ? 'the temple president' : 'another coordinator'}.`);
+  }
 }
 
 export function reassign(viewerId: string, uid: string, newLeader: string) {
   const u = userById(uid), L = userById(newLeader);
   if (!u || !L) throw new Error('Unknown user');
   assertTempleAdmin(viewerId, u.templeId);
+  assertNotShielded(viewerId, uid, 'move', false);
   if (L.id === u.id || descendants(u.id).some(d => d.id === L.id)) throw new Error(`Circular reporting: ${L.name} already reports (directly or indirectly) to ${u.name}.`);
   if (L.templeId !== u.templeId) throw new Error('Cross-temple reporting is not allowed without explicit authorization.');
   db.hier.unshift({ uid, from: u.leaderId, to: L.id, at: nowStamp(), by: viewerId });
@@ -460,7 +515,7 @@ export function setMemberGroup(viewerId: string, uid: string, groupId: string | 
   return remote('set_member_group', { p_user: uid, p_group: groupId });
 }
 export function setActive(viewerId: string, uid: string, active: boolean) {
-  const u = userById(uid)!; assertTempleAdmin(viewerId, u.templeId); u.active = active;
+  const u = userById(uid)!; assertTempleAdmin(viewerId, u.templeId); assertNotShielded(viewerId, uid, 'deactivate'); u.active = active;
   audit(viewerId, active ? 'user.activate' : 'user.deactivate', uid, u.name); persist();
   remote('set_user_active', { p_user: uid, p_active: active }).catch(() => undefined);
 }
@@ -474,10 +529,11 @@ function cleanDetails<T extends DevoteeDetails>(d: T): T {
 export function invite(viewerId: string, input: DevoteeDetails & { leaderId: string }) {
   const data = cleanDetails(input);
   const v = userById(viewerId)!; const L = userById(data.leaderId)!;
-  if (!(v.role === 'president' || canView(viewerId, L.id).ok || L.id === viewerId)) throw new AccessDenied('You can only invite into your own hierarchy.');
-  db.invites.unshift({ id: uidGen('i'), ...data, templeId: L.templeId!, at: nowStamp(), by: viewerId, status: v.role === 'president' ? 'approved' : 'pending' });
+  const manager = managesTemple(v) && v.templeId === L.templeId;
+  if (!(manager || canView(viewerId, L.id).ok || L.id === viewerId)) throw new AccessDenied('You can only invite into your own hierarchy.');
+  db.invites.unshift({ id: uidGen('i'), ...data, templeId: L.templeId!, at: nowStamp(), by: viewerId, status: manager ? 'approved' : 'pending' });
   // In live mode the account is created when the invited person first signs in.
-  if (v.role === 'president' && !isLive()) createUser(viewerId, data, L);
+  if (manager && !isLive()) createUser(viewerId, data, L);
   audit(viewerId, 'invite.create', data.email, `Invite for ${data.name}`);
   persist();
   return remote('create_invite', { p_invite: data });
@@ -498,7 +554,7 @@ export function reviewInvite(viewerId: string, id: string, approve: boolean) {
 }
 export function invitesFor(viewerId: string) {
   const v = userById(viewerId)!;
-  return db.invites.filter(i => (v.role === 'president' && i.templeId === v.templeId) || v.role === 'admin' || i.by === viewerId);
+  return db.invites.filter(i => (managesTemple(v) && i.templeId === v.templeId) || v.role === 'admin' || i.by === viewerId);
 }
 
 // ---------- importing past Sadhana ----------
@@ -507,7 +563,7 @@ export interface ImportResult { imported: number; skipped: string[]; waiting: nu
 /** Who past days can be imported for: devotees of the president's temple, and (live) people invited who have not signed in yet. */
 export function importTargets(viewerId: string) {
   const v = userById(viewerId);
-  if (v?.role !== 'president') return { people: [] as User[], invites: [] as typeof db.invites };
+  if (!managesTemple(v) || !v) return { people: [] as User[], invites: [] as typeof db.invites };
   const people = [v, ...visibleDevotees(viewerId)].filter(u => u.templeId === v.templeId);
   const invites = isLive() ? db.invites.filter(i => i.templeId === v.templeId && !i.claimed && i.status !== 'declined' && (i as { role?: string }).role !== 'temple_president') : [];
   return { people, invites };
@@ -520,7 +576,7 @@ export function importTargets(viewerId: string) {
 export async function importSadhana(viewerId: string, target: { kind: 'user' | 'invite'; id: string }, days: ImportDayInput[]): Promise<ImportResult> {
   const v = userById(viewerId);
   const templeId = target.kind === 'user' ? userById(target.id)?.templeId : db.invites.find(i => i.id === target.id)?.templeId;
-  if (v?.role !== 'president' || !templeId || templeId !== v.templeId) throw new AccessDenied('Only the temple president can import past Sadhana for this devotee.');
+  if (!managesTemple(v) || !templeId || templeId !== v!.templeId) throw new AccessDenied('Only the temple president or a temple coordinator can import past Sadhana for this devotee.');
   if (!days.length) throw new Error('There are no days to import.');
   if (days.some(d => d.date > todayISO())) throw new Error('Future dates cannot be imported.');
   if (isLive()) {
@@ -542,7 +598,7 @@ export async function importSadhana(viewerId: string, target: { kind: 'user' | '
   if (res.imported) {
     const first = days.reduce((m, d) => (d.date < m ? d.date : m), days[0].date);
     if (first < u.startDate) u.startDate = first;
-    notify(u.id, 'imported', `${v.name} added ${res.imported} day(s) of your past Sadhana.`, 'calendar');
+    notify(u.id, 'imported', `${v!.name} added ${res.imported} day(s) of your past Sadhana.`, 'calendar');
   }
   audit(viewerId, 'sadhana.import', u.id, `Imported ${res.imported} past day(s); ${res.skipped.length} already recorded`);
   persist();
@@ -551,7 +607,7 @@ export async function importSadhana(viewerId: string, target: { kind: 'user' | '
 
 export function rulesFor(templeId: string): RuleVersion[] { return db.rules.filter(r => r.templeId === templeId).sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? 1 : -1)); }
 export function addRuleVersion(viewerId: string, r: Omit<RuleVersion, 'id' | 'createdBy' | 'createdAt'>) {
-  assertTempleAdmin(viewerId, r.templeId);
+  assertTempleAdmin(viewerId, r.templeId, true);
   if (r.effectiveFrom < todayISO()) throw new Error('New scoring rules can only take effect from today or a future date, so past scores stay as they were.');
   if (r.mangala + r.sb + r.chantMax + r.readMax !== 100) throw new Error(`Activity maximums add up to ${r.mangala + r.sb + r.chantMax + r.readMax}; the standard score must total 100.`);
   db.rules = db.rules.filter(x => !(x.templeId === r.templeId && x.effectiveFrom === r.effectiveFrom));
@@ -562,7 +618,7 @@ export function addRuleVersion(viewerId: string, r: Omit<RuleVersion, 'id' | 'cr
   remote('add_rule_version', { p_rule: r }).catch(() => undefined);
 }
 export function updateTemple(viewerId: string, id: string, patch: Partial<Temple>) {
-  assertTempleAdmin(viewerId, id);
+  assertTempleAdmin(viewerId, id, true);
   const t = templeById(id)!; Object.assign(t, patch);
   audit(viewerId, 'temple.update', id, Object.keys(patch).join(', '));
   persist();
@@ -625,7 +681,7 @@ function existingPeople(): Existing[] { return db.users.map(u => ({ mobile: u.mo
 export function onboardTemples(viewerId: string): Temple[] {
   const v = userById(viewerId);
   if (v?.role === 'admin') return db.temples;
-  if (v?.role === 'president') return db.temples.filter(t => t.id === v.templeId);
+  if (managesTemple(v)) return db.temples.filter(t => t.id === v!.templeId);
   return [];
 }
 /**
@@ -634,7 +690,7 @@ export function onboardTemples(viewerId: string): Temple[] {
  */
 export async function importPeople(viewerId: string, templeId: string | null, newTemple: NewTemple | null, rows: OnboardRow[], dryRun: boolean): Promise<OnboardResult> {
   const v = userById(viewerId);
-  if (!(v?.role === 'admin' || (v?.role === 'president' && templeId === v.templeId))) throw new AccessDenied('Only the temple president or a platform administrator can do this.');
+  if (!(v?.role === 'admin' || (managesTemple(v) && templeId === v!.templeId))) throw new AccessDenied('Only the temple president or a platform administrator can do this.');
   const t = templeId ? templeById(templeId) : null;
   const local = checkRows(rows, { templeId, hasPresident: !!t?.presidentId, existing: existingPeople() });
   if (!templeId && !newTemple?.name.trim()) local.errors.unshift({ row: 0, message: 'The Temple sheet needs a temple name.' });
@@ -695,6 +751,7 @@ export async function setMyPin(pin: string, mobile?: string): Promise<string | n
 export async function setMemberPin(viewerId: string, uid: string, pin: string): Promise<string | null> {
   const u = userById(uid); if (!u) return 'Unknown member';
   assertTempleAdmin(viewerId, u.templeId);
+  try { assertNotShielded(viewerId, uid, 'set the PIN of'); } catch (e) { return (e as Error).message; }
   const p = pinProblem(pin); if (p) return p;
   if (!normMobile(u.mobile)) return `${u.name} has no valid mobile number on file, so they cannot sign in with a PIN.`;
   if (!isLive()) { audit(viewerId, 'pin.reset', uid, `Set a new sign-in PIN for ${u.name}`); persist(); return null; }
@@ -709,7 +766,7 @@ export const isPending = (u?: User) => u?.approval === 'pending';
 export function signupRequests(viewerId: string): SignupRequest[] {
   const v = userById(viewerId);
   if (!v) return [];
-  return (db.signups || []).filter(r => v.role === 'admin' || (v.role === 'president' && r.templeId === v.templeId));
+  return (db.signups || []).filter(r => v.role === 'admin' || (managesTemple(v) && r.templeId === v.templeId));
 }
 
 /** Approve a sign-up and choose who the devotee reports to, or turn it down. */

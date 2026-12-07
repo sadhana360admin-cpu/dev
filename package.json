@@ -11,14 +11,15 @@
     "typecheck": "tsc --noEmit",
     "icons": "node scripts/make-icons.mjs",
     "mock-supabase": "node tests/backend/mock-supabase.mjs",
-    "test:backend": "node --test --test-concurrency=1 tests/backend/flow.test.mjs tests/backend/groups.test.mjs tests/backend/lifetime-chanting.test.mjs tests/backend/onboarding.test.mjs tests/backend/temple-announcements.test.mjs tests/backend/signup.test.mjs",
+    "test:backend": "node --test --test-concurrency=1 tests/backend/flow.test.mjs tests/backend/groups.test.mjs tests/backend/lifetime-chanting.test.mjs tests/backend/onboarding.test.mjs tests/backend/temple-announcements.test.mjs tests/backend/signup.test.mjs tests/backend/temple-coordinators.test.mjs",
     "test:e2e": "node tests/e2e/live.e2e.cjs",
     "test:e2e:onboard": "node tests/e2e/onboard.e2e.cjs",
     "test:e2e:import": "node tests/e2e/import.e2e.cjs",
     "test:e2e:announce": "node tests/e2e/announce.e2e.cjs",
     "test:e2e:signup": "node tests/e2e/signup.e2e.cjs",
     "test:e2e:groups": "node tests/e2e/groups.e2e.cjs",
-    "test:e2e:chanting": "node tests/e2e/chanting.e2e.cjs"
+    "test:e2e:chanting": "node tests/e2e/chanting.e2e.cjs",
+    "test:e2e:coordinators": "node tests/e2e/coordinators.e2e.cjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

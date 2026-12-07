@@ -75,3 +75,16 @@ may already see the devotee get a total). The browser test:
 tests/backend/reset-db.sh
 npm run test:e2e:chanting    # 14 checks
 ```
+
+## Temple coordinators
+
+`npm run test:backend` also runs `tests/backend/temple-coordinators.test.mjs` (6 checks: only the
+president appoints; a coordinator's powers across sign-ups, people, PINs, bulk upload, groups,
+announcements, invitations and past Sadhana; president-only work and the president stay out of
+reach; every coordinator action is marked in the audit log; removal and deactivation take the
+powers away at once). The browser test:
+
+```bash
+tests/backend/reset-db.sh
+npm run test:e2e:coordinators   # 17 checks
+```

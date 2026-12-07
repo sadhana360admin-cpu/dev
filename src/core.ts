@@ -117,7 +117,7 @@ export interface Correction {
   proposed: Partial<Pick<Entry, 'wake' | 'bed' | 'mangala' | 'sb' | 'r' | 'lastRound' | 'acts'>>;
   status: 'pending' | 'approved' | 'rejected'; reviewer?: string; reviewedAt?: string; note?: string;
 }
-export interface Audit { id: string; at: string; actor: string; action: string; target: string; outcome: 'ok' | 'denied'; detail: string }
+export interface Audit { id: string; at: string; actor: string; action: string; target: string; outcome: 'ok' | 'denied'; detail: string; /** Done by a temple coordinator on the president's behalf. */ coord?: boolean }
 export interface HierChange { uid: string; from: string | null; to: string | null; at: string; by: string }
 /** Details collected when a devotee is added. Initiated devotees also give their initiated name and Guru Maharaj (Deeksha Guru). */
 export interface DevoteeDetails { name: string; email: string; mobile: string; isInitiated: boolean; initiatedName?: string; deekshaGuru?: string }
@@ -144,7 +144,10 @@ export interface DB {
   announcements: Announcement[];
   /** Sign-up requests the viewer may review (temple president or platform administrator). */
   signups?: SignupRequest[];
+  /** Temple coordinators: members the temple president chose to share the temple's admin work. */
+  coordinators?: Coordinator[];
 }
+export interface Coordinator { templeId: string; uid: string; by: string; at: string }
 
 // ---------- date helpers (all dates are YYYY-MM-DD in the temple time zone) ----------
 export const TZ = 'Asia/Kolkata';

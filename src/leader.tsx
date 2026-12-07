@@ -140,7 +140,7 @@ export function LeaderDashboard() {
         sub={<>{group ? group.name + ' · ' : ''}{a.n} devotees in this reporting line. You see only people who report to {rootId === me.id ? 'you' : 'this leader'}, directly or indirectly.</>} />
       {crumbs.length > 0 && (
         <nav className="crumbs" aria-label="Drill-down">
-          <button onClick={() => go(me.role === 'president' ? 'president' : 'leader')}>{me.role === 'president' ? 'Temple' : 'My congregation'}</button>
+          <button onClick={() => go(api.managesTemple(me) ? 'president' : 'leader')}>{api.managesTemple(me) ? 'Temple' : 'My congregation'}</button>
           {crumbs.map(c => <React.Fragment key={c.id}><span>›</span><button onClick={() => go('leader', { root: c.id })} disabled={c.id === rootId}>{api.displayName(c)}</button></React.Fragment>)}
         </nav>
       )}
@@ -218,7 +218,7 @@ export function DevoteePage() {
           <h1>{api.fullName(u)}</h1>
           <p className="sub">Reports to {api.fullName(leader)} · tracking since {fmtDate(u.startDate, true)} · targets {u.targets.rounds} rounds, {u.targets.readMin} min</p>
         </div>
-        <div className="ph-actions"><button className="btn ghost sm" onClick={() => history.length && go(me.role === 'president' ? 'president' : 'leader')}>‹ Back</button></div>
+        <div className="ph-actions"><button className="btn ghost sm" onClick={() => history.length && go(api.managesTemple(me) ? 'president' : 'leader')}>‹ Back</button></div>
       </div>
       <Seg label="Section" value={tab} onChange={setTab} options={[{ v: 'overview', l: 'Overview' }, { v: 'calendar', l: 'Calendar' }, { v: 'history', l: 'Records' }, { v: 'insights', l: 'Insights' }, { v: 'guidance', l: 'Guidance' }]} />
       <div className="mt">

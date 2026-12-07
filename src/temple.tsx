@@ -52,7 +52,7 @@ export function PresidentDashboard() {
       <div className="kpis">
         <Kpi label="Registered devotees" value={members.length} note={`${members.filter(m => m.active).length} active accounts`} />
         <Kpi label="Active in Sadhana" value={a.active} note="submitted in last 30 days" />
-        <Kpi label="Congregation leaders" value={leaders.length - 1} note={`${groups.length} ${groups.length === 1 ? 'group' : 'groups'}`} onClick={() => go('groups')} />
+        <Kpi label="Congregation leaders" value={leaders.filter(l => l.id !== temple.presidentId).length} note={`${groups.length} ${groups.length === 1 ? 'group' : 'groups'}`} onClick={() => go('groups')} />
         <Kpi label="Submitted today" value={fmtPct((a.todaySub / members.length) * 100)} note={`${a.todaySub} of ${members.length}`} />
         <Kpi label="Monthly submission" value={fmtPct(a.completion)} />
         <Kpi label="Temple average score" value={fmt1(a.avgScore)} trend={{ label: (a.avgScore - a.prevAvg >= 0 ? '+' : '') + fmt1(a.avgScore - a.prevAvg), dir: a.avgScore - a.prevAvg >= 2 ? 1 : a.avgScore - a.prevAvg <= -2 ? -1 : 0 }} note=" vs last month" />
@@ -122,8 +122,8 @@ function TreeNode({ u, depth, stats, onMove, onGroup }: { u: User; depth: number
         {api.groupById(u.groupId) && <span className="tag-g" title={u.groupPinned ? 'Placed in this group by hand' : 'Group'}>{api.groupById(u.groupId)!.name}{u.groupPinned ? ' (by hand)' : ''}</span>}
         <span className={'dot-s ' + (st?.today || 'missing')} title={st?.today === 'sub' ? 'Submitted today' : st?.today === 'draft' ? 'Draft today' : 'Not yet today'} />
         <span className="num small tavg">{st ? fmt0(st.avg) : '—'}</span>
-        {u.id !== me.id && me.role === 'president' && <button className="btn ghost xs" onClick={() => onMove(u)}>Move</button>}
-        {me.role === 'president' && <button className="btn ghost xs" onClick={() => onGroup(u)}>Group</button>}
+        {u.id !== me.id && api.managesTemple(me) && (me.role === 'president' || u.role !== 'president') && <button className="btn ghost xs" onClick={() => onMove(u)}>Move</button>}
+        {api.managesTemple(me) && <button className="btn ghost xs" onClick={() => onGroup(u)}>Group</button>}
         {!u.active && <span className="pill p-missing">Inactive</span>}
       </div>
       {open && kids.length > 0 && <ul>{kids.map(k => <TreeNode key={k.id} u={k} depth={depth + 1} stats={stats} onMove={onMove} onGroup={onGroup} />)}</ul>}
@@ -190,7 +190,7 @@ export function InviteModal({ onClose }: { onClose: () => void }) {
   const initOk = !f.isInitiated || (f.initiatedName.trim() && f.deekshaGuru.trim());
   return (
     <Modal title="Invite a devotee" onClose={onClose}>
-      <p className="small">{me.role === 'president' ? 'Invitations you send are approved immediately. To make someone a leader, choose them as the reporting leader.' : 'Your temple president approves the invitation before the account is created.'}</p>
+      <p className="small">{api.managesTemple(me) ? 'Invitations you send are approved immediately. To make someone a leader, choose them as the reporting leader.' : 'Your temple president approves the invitation before the account is created.'}</p>
       <div className="grid2">
         <div className="field"><label htmlFor="inv-name">Original (legal) name</label><input id="inv-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></div>
         <div className="field"><label htmlFor="inv-email">Email</label><input id="inv-email" type="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></div>
@@ -204,7 +204,7 @@ export function InviteModal({ onClose }: { onClose: () => void }) {
         <div className="field"><label htmlFor="inv-guru">Guru Maharaj (Deeksha Guru)</label><input id="inv-guru" value={f.deekshaGuru} onChange={e => setF({ ...f, deekshaGuru: e.target.value })} /></div>
       </div>}
       <div className="row gap end"><button className="btn ghost" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={!f.name || !(api.isLive() ? f.email : f.email || f.mobile) || !initOk} onClick={() => { try { api.invite(me.id, f).catch(() => undefined); toast(api.isLive() ? (me.role === 'president' ? 'Invitation sent. They can now sign in with their email.' : 'Invitation sent for approval') : 'Invitation sent'); onClose(); } catch (e) { toast((e as Error).message, 'err'); } }}>Send invitation</button></div>
+        <button className="btn primary" disabled={!f.name || !(api.isLive() ? f.email : f.email || f.mobile) || !initOk} onClick={() => { try { api.invite(me.id, f).catch(() => undefined); toast(api.isLive() ? (api.managesTemple(me) ? 'Invitation sent. They can now sign in with their email.' : 'Invitation sent for approval') : 'Invitation sent'); onClose(); } catch (e) { toast((e as Error).message, 'err'); } }}>Send invitation</button></div>
     </Modal>
   );
 }
@@ -255,13 +255,13 @@ export function PeoplePage() {
               <tr key={u.id}>
                 <td><div className="who"><Avatar u={u} size={26} /><button className="linkish" onClick={() => go(u.id === me.id ? 'profile' : 'devotee', { uid: u.id })}>{api.fullName(u)}</button></div></td>
                 <td className="small">{u.devoteeId}</td>
-                <td className="small">{ROLE_LABEL[u.role === 'devotee' && api.children(u.id).length ? 'leader' : u.role]}</td>
+                <td className="small">{ROLE_LABEL[u.role === 'devotee' && api.children(u.id).length ? 'leader' : u.role]}{api.isCoordinator(u) && <span className="pill p-sub coord-tag">Temple coordinator</span>}</td>
                 <td className="small">{api.displayName(api.userById(u.leaderId))}</td>
                 <td className="small">{api.groupById(u.groupId)?.name || '—'}</td>
                 <td className="small">{u.email}<br />{u.mobile}</td>
                 <td className="small">{fmtDate(u.joined, true)}</td>
                 <td>{u.active ? <span className="pill p-sub">Active</span> : <span className="pill p-missing">Inactive</span>}</td>
-                <td className="row gap">{u.id !== me.id && <><button className="btn ghost xs" onClick={() => setMove(u)}>Change leader</button>{api.isLive() && <button className="btn ghost xs" onClick={() => setPinFor(u)}>Set PIN</button>}<button className="btn ghost xs" onClick={() => { api.setActive(me.id, u.id, !u.active); toast(`${u.name} ${u.active ? 'activated' : 'deactivated'}`); }}>{u.active ? 'Deactivate' : 'Activate'}</button></>}</td>
+                <td className="row gap">{u.id !== me.id && (me.role !== 'president' && me.role !== 'admin' ? u.role !== 'president' && !api.isCoordinator(u) : true) && <><button className="btn ghost xs" onClick={() => setMove(u)}>Change leader</button>{api.isLive() && <button className="btn ghost xs" onClick={() => setPinFor(u)}>Set PIN</button>}<button className="btn ghost xs" onClick={() => { api.setActive(me.id, u.id, !u.active); toast(`${u.name} ${u.active ? 'activated' : 'deactivated'}`); }}>{u.active ? 'Deactivate' : 'Activate'}</button></>}</td>
               </tr>
             ))}</tbody>
           </table>
@@ -457,18 +457,18 @@ export function AdminPage() {
 
 export function AuditPage() {
   const { me, rev } = useApp();
-  const [f, setF] = useState<'all' | 'denied'>('all');
+  const [f, setF] = useState<'all' | 'denied' | 'coord'>('all');
   const [q, setQ] = useState('');
   let log;
   try { log = api.auditLog(me.id); } catch (e) { return <Denied why={(e as Error).message} />; }
-  const rows = log.filter(a => (f === 'all' || a.outcome === 'denied') && (!q || (a.action + a.detail + (api.userById(a.actor)?.name || '')).toLowerCase().includes(q.toLowerCase())));
+  const rows = log.filter(a => (f === 'all' || (f === 'denied' ? a.outcome === 'denied' : a.coord)) && (!q || (a.action + a.detail + (api.userById(a.actor)?.name || '')).toLowerCase().includes(q.toLowerCase())));
   return (
     <div className="page">
       <PageHead eyebrow={me.role === 'admin' ? 'Platform' : api.templeById(me.templeId)?.name} title="Audit log" sub="Submissions, corrections, configuration changes and blocked access attempts." />
-      <Card actions={<div className="row gap wrap"><input type="search" id="audit-q" placeholder="Search" value={q} onChange={e => setQ(e.target.value)} aria-label="Search audit log" /><Seg label="Outcome" value={f} onChange={setF} options={[{ v: 'all', l: 'All events' }, { v: 'denied', l: 'Blocked only' }]} /></div>}>
+      <Card actions={<div className="row gap wrap"><input type="search" id="audit-q" placeholder="Search" value={q} onChange={e => setQ(e.target.value)} aria-label="Search audit log" /><Seg label="Outcome" value={f} onChange={setF} options={[{ v: 'all', l: 'All events' }, { v: 'denied', l: 'Blocked only' }, ...(me.role === 'president' ? [{ v: 'coord' as const, l: 'Coordinators' }] : [])]} /></div>}>
         <div className="tbl-wrap"><table className="tbl compact">
           <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Outcome</th><th>Detail</th></tr></thead>
-          <tbody>{rows.slice(0, 200).map(a => <tr key={a.id}><td className="small">{fmtStamp(a.at)}</td><td className="small">{api.userById(a.actor)?.name || a.actor}</td><td className="small mono">{a.action}</td><td className="small">{api.userById(a.target.split('|')[0])?.name || a.target}{a.target.includes('|') ? ' · ' + a.target.split('|')[1] : ''}</td>
+          <tbody>{rows.slice(0, 200).map(a => <tr key={a.id}><td className="small">{fmtStamp(a.at)}</td><td className="small">{api.userById(a.actor)?.name || a.actor}{a.coord && <span className="pill p-sub coord-tag" title="Done as temple coordinator">Coordinator</span>}</td><td className="small mono">{a.action}</td><td className="small">{api.userById(a.target.split('|')[0])?.name || a.target}{a.target.includes('|') ? ' · ' + a.target.split('|')[1] : ''}</td>
             <td>{a.outcome === 'ok' ? <span className="pill p-sub">Allowed</span> : <span className="pill p-red">Blocked</span>}</td><td className="small">{a.detail}</td></tr>)}</tbody>
         </table></div>
         {!rows.length && <Empty title="No events" />}

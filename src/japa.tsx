@@ -120,7 +120,7 @@ export function ChantingReportPage() {
     return buildChantingReport(people, uid => m.get(uid) ?? [], today, api.displayName);
   }, [people, today, rev]);
   const [open, setOpen] = useState<string | null>(null);
-  if (me.role !== 'president' || !temple) return <div className="page"><Denied why="Only the temple president can see the chanting report" /></div>;
+  if (!api.managesTemple(me) || !temple) return <div className="page"><Denied why="Only the temple president or a temple coordinator can see the chanting report" /></div>;
 
   const leader = (u: User) => api.displayName(api.userById(u.leaderId));
   const daily = (r: ChantRow) => (r.daily == null ? '—' : String(r.daily));

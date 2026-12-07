@@ -14,6 +14,7 @@ import { OnboardPage } from './onboard';
 import { AnnouncementsPage } from './announce';
 import { GroupsPage } from './groups';
 import { MahamantraPage, ChantingReportPage } from './japa';
+import { CoordinatorsPage } from './coordinators';
 import { setMode } from './backend/config';
 
 interface NavItem { v: View; l: string; ic: string }
@@ -28,21 +29,24 @@ function navFor(me: User): { title: string; items: NavItem[] }[] {
     { v: 'history', l: 'History', ic: '≡' }, { v: 'insights', l: 'Insights', ic: '✦' }, { v: 'guidance', l: 'Guidance', ic: '✉' }, { v: 'announcements', l: 'Announcements', ic: '📢' }, { v: 'reports', l: 'Reports', ic: '⎙' }, { v: 'mahamantra', l: 'The mahamantra', ic: '❁' },
   ] });
   const lead: NavItem[] = [];
+  // The temple president and temple coordinators run the temple's admin work.
+  const manager = api.managesTemple(me);
   if (api.children(me.id).length && me.role !== 'president') lead.push({ v: 'leader', l: 'My congregation', ic: '◎' });
-  if (me.role === 'president') lead.push({ v: 'president', l: 'Temple dashboard', ic: '◎' }, { v: 'hierarchy', l: 'Hierarchy', ic: '⑂' }, { v: 'groups', l: 'Groups', ic: '◈' }, { v: 'chanting', l: 'Chanting report', ic: '❁' }, { v: 'people', l: 'Devotee management', ic: '☺' }, { v: 'import', l: 'Import past Sadhana', ic: '⇪' });
-  if (api.children(me.id).length || me.role === 'president') lead.push({ v: 'corrections', l: 'Corrections', ic: '✓' });
-  if (lead.length) out.push({ title: me.role === 'president' ? 'Temple' : 'Leadership', items: lead });
-  if (me.role === 'president') out.push({ title: 'Configuration', items: [{ v: 'temple', l: 'Temple settings', ic: '⚙' }, { v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }, { v: 'scoring', l: 'Scoring rules', ic: '∑' }, { v: 'audit', l: 'Audit log', ic: '☰' }] });
+  if (manager) lead.push({ v: 'president', l: 'Temple dashboard', ic: '◎' }, { v: 'hierarchy', l: 'Hierarchy', ic: '⑂' }, { v: 'groups', l: 'Groups', ic: '◈' }, { v: 'chanting', l: 'Chanting report', ic: '❁' }, { v: 'people', l: 'Devotee management', ic: '☺' }, { v: 'import', l: 'Import past Sadhana', ic: '⇪' });
+  if (api.children(me.id).length || manager) lead.push({ v: 'corrections', l: 'Corrections', ic: '✓' });
+  if (lead.length) out.push({ title: manager ? 'Temple' : 'Leadership', items: lead });
+  if (me.role === 'president') out.push({ title: 'Configuration', items: [{ v: 'temple', l: 'Temple settings', ic: '⚙' }, { v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }, { v: 'scoring', l: 'Scoring rules', ic: '∑' }, { v: 'coordinators', l: 'Temple coordinators', ic: '★' }, { v: 'audit', l: 'Audit log', ic: '☰' }] });
+  else if (manager) out.push({ title: 'Temple coordinator', items: [{ v: 'onboard', l: 'Bulk onboarding', ic: '⇧' }] });
   out.push({ title: 'Account', items: [{ v: 'notifications', l: 'Notifications', ic: '🔔' }, { v: 'profile', l: 'My profile', ic: '◯' }] });
   return out;
 }
-const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard', 'import', 'announcements', 'groups', 'mahamantra', 'chanting'];
+const VIEWS: View[] = ['home', 'entry', 'review', 'dashboard', 'calendar', 'history', 'insights', 'profile', 'notifications', 'guidance', 'leader', 'congregation', 'devotee', 'president', 'hierarchy', 'people', 'temple', 'scoring', 'reports', 'admin', 'audit', 'corrections', 'guide', 'onboard', 'import', 'announcements', 'groups', 'mahamantra', 'chanting', 'coordinators'];
 function allowed(me: User, v: View): boolean {
   // Waiting for approval: only their own profile until the temple president approves.
   if (api.isPending(me)) return v === 'profile' || v === 'guide' || v === 'mahamantra';
   if (v === 'guide' || v === 'profile' || v === 'notifications' || v === 'mahamantra') return true;
   if (v === 'devotee') return me.role !== 'admin';
-  if (v === 'leader' && me.role === 'president') return true;
+  if (v === 'leader' && api.managesTemple(me)) return true;
   return navFor(me).some(s => s.items.some(i => i.v === v));
 }
 const home = (me: User): View => (api.isPending(me) ? 'profile' : me.role === 'admin' ? 'admin' : 'home');
@@ -162,6 +166,7 @@ function Shell({ liveUid, onLiveSignOut }: { liveUid?: string; onLiveSignOut?: (
     case 'groups': page = <GroupsPage />; break;
     case 'mahamantra': page = <MahamantraPage />; break;
     case 'chanting': page = <ChantingReportPage />; break;
+    case 'coordinators': page = <CoordinatorsPage />; break;
     case 'people': page = <PeoplePage />; break;
     case 'temple': page = <TemplePage />; break;
     case 'scoring': page = <ScoringPage />; break;
@@ -177,7 +182,7 @@ function Shell({ liveUid, onLiveSignOut }: { liveUid?: string; onLiveSignOut?: (
   const isLead = nav.some(s => s.items.some(i => i.v === 'leader' || i.v === 'president'));
   const bottom: NavItem[] = me.role === 'admin'
     ? [{ v: 'admin', l: 'Admin', ic: '⚙' }, { v: 'audit', l: 'Audit', ic: '☰' }, { v: 'notifications', l: 'Alerts', ic: '🔔' }]
-    : [{ v: 'home', l: 'Home', ic: '⌂' }, { v: 'dashboard', l: 'Progress', ic: '↗' }, { v: 'entry', l: 'Today', ic: '+' }, isLead ? { v: me.role === 'president' ? 'president' : 'leader', l: me.role === 'president' ? 'Temple' : 'Team', ic: '◎' } : { v: 'calendar', l: 'Calendar', ic: '▦' }];
+    : [{ v: 'home', l: 'Home', ic: '⌂' }, { v: 'dashboard', l: 'Progress', ic: '↗' }, { v: 'entry', l: 'Today', ic: '+' }, isLead ? { v: api.managesTemple(me) ? 'president' : 'leader', l: api.managesTemple(me) ? 'Temple' : 'Team', ic: '◎' } : { v: 'calendar', l: 'Calendar', ic: '▦' }];
   const temple = api.templeById(me.templeId);
 
   return (
